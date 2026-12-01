@@ -1,0 +1,63 @@
+{
+  "_comment": "shuAnalysis (version 2) parameters, REPRODUCIBLE variant: fixed seed and one seed per event (the same event gives the same result in any order, e.g. in tpcWebGUI). All other values = constants of the original shuAnalysis program.",
+  "denoising": {
+    "_comment": "MODULE 1. applyThreshold: threshold = mean + thresholdNSigma*sigma of all bins with time bin >= thresholdStatsFirstTimeBin; removeSmallIslands: island bins > islandFraction * maximum, only the largest island is kept",
+    "thresholdNSigma": 2.8,
+    "thresholdStatsFirstTimeBin": 11,
+    "islandFraction": 0.08
+  },
+  "track2D": {
+    "_comment": "MODULE 2. findMinima: charge along farEnd->maximum (line x minimaLineExtension, minimaNBins bins, TH1::Smooth(minimaSmoothTimes)), largest gradient from lineLength/2+minimaGradientStartOffset [mm]; minimaGradientInit: min (original, only rising gradients) or lowest. findLineEndpoints: step endpointStep [mm]. fitAlphaEnd4: TGraph::Fit(fitOption), direction points at x = fitDirectionX1, fitDirectionX2 [mm], failedFitValue when the fit fails. Dithering of the 2D points: +- ditherTimeFraction*time bin, +- ditherStripFraction*ditherStripWidth [mm]",
+    "minimaNBins": 45,
+    "minimaLineExtension": 1.5,
+    "minimaGradientStartOffset": 2.0,
+    "minimaSmoothTimes": 1,
+    "minimaGradientInit": "min",
+    "endpointStep": 0.05,
+    "fitOption": "QEMS",
+    "fitDirectionX1": -10.0,
+    "fitDirectionX2": 44.0,
+    "failedFitValue": -1000.0,
+    "ditheringEnabled": true,
+    "ditherTimeFraction": 0.5,
+    "ditherStripWidth": 1.5,
+    "ditherStripFraction": 0.5
+  },
+  "geometry3D": {
+    "_comment": "MODULE 3. swapIfCarbonLonger: swap alpha and carbon end when the carbon end is farther from the vertex (isFlipped)",
+    "swapIfCarbonLonger": true
+  },
+  "random": {
+    "_comment": "seed of TRandom3 for the dithering: 0 = time(NULL) (original). perEventSeed: reseed from (seed, runId, eventId) for every event (reproducible in any order, e.g. tpcWebGUI; use with seed > 0)",
+    "seed": 12345,
+    "perEventSeed": true
+  },
+  "trigger": {
+    "_comment": "beamtrigger_65_5: non-zero clean U bin with strip position in [center-width, center+width] [mm]",
+    "beamTriggerYCenter": 65.0,
+    "beamTriggerYWidth": 5.0
+  },
+  "tpcreco": {
+    "_comment": "TPCReco quantities computed for the shuAnalysis track: dEdxFit = TPCReco dE/dx fit with the vertex constrained to the shuAnalysis vertex (dEdxFitLoss, dEdxFitSigma, GUI profile; geometry not changed); chargeRatio = Q/(G_raw E_dep) with E_dep from the shuAnalysis ranges (needs reconstruction.gainTableFile)",
+    "dEdxFit": true,
+    "chargeRatio": true
+  },
+  "output": {
+    "_comment": "tpcReco output: tree with the branches of the original shuAnalysis tree (one entry per event, skipped ones included) and the branch shu of the trackTree",
+    "writeShuTree": true,
+    "shuTreeName": "shuTree",
+    "trackTreeBranch": true,
+    "flushEvery": 200
+  },
+  "visualization": {
+    "_comment": "draw mode of the original (setROI, draw option); develCanvas: tpcReco with --display.develMode true writes this canvas for every event to tpcReco_debug_histos.root",
+    "roiFraction": 0.2,
+    "roiMarginX": 122,
+    "roiMarginY": 50,
+    "roiXFirst": -80,
+    "roiXLast": 800,
+    "drawOption": "colz21",
+    "develCanvas": true
+  },
+  "verbose": 0
+}

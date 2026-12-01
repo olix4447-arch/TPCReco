@@ -35,6 +35,7 @@
 #include "TPCReco/HistoManager.h"
 
 #include "TPCReco/EventTPC.h"
+#include "TPCReco/ShuPipeline.h"
 /////////////////////////////////////
 /////////////////////////////////////
 
@@ -194,6 +195,22 @@ int tpcReco(boost::property_tree::ptree & aConfig) {
     recoTree->Branch("EventInfo", &recoInfoPtr);
   }
 
+  // shuAnalysis reconstruction (reconstruction.algorithm = shu): a tree with the branches of the
+  // original shuAnalysis program (one entry per processed event, skipped events included) and the
+  // extra branch "shu" of the trackTree
+  std::shared_ptr<TrackBuilder> aTrackBuilder = myEventSource->getTrackBuilder();
+  const bool isShuAlgorithm = aTrackBuilder && aTrackBuilder->isShuAlgorithm();
+  std::unique_ptr<shu::ShuTreeWriter> shuTreeWriter;
+  shu::ShuTrackTreeBranch shuTrackBranch;
+  shu::ShuEventClock shuEventClock;
+  if(isShuAlgorithm){
+    const shu::ShuConfig & shuConfig = aTrackBuilder->getShuPipeline()->getConfig();
+    if(shuConfig.output.writeShuTree){
+      shuTreeWriter = std::make_unique<shu::ShuTreeWriter>(shuConfig.output.shuTreeName, rootFileName, shuConfig.output.flushEvery);
+    }
+    if(shuConfig.output.trackTreeBranch) shuTrackBranch.attach(tree, "shu");
+  }
+
   std::string geometryFileName = aConfig.get("input.geometryFile","");
   double pressure = aConfig.get<double>("conditions.pressure"); 
   double temperature = aConfig.get<double>("conditions.temperature");
@@ -316,6 +333,22 @@ int tpcReco(boost::property_tree::ptree & aConfig) {
     //
     ////////////////////////////////////////////
     const Track3D  & aTrack3D = myEventSource->getRecoEvent();
+    if(isShuAlgorithm){
+      const shu::ShuEventResult * shuResult = aTrackBuilder->getShuResult();
+      if(shuResult && shuResult->processed){
+        const double deltaTimeSec = shuEventClock.update(shuResult->unixTimeSec);
+        if(shuTreeWriter) shuTreeWriter->fill(*shuResult, iEntry, deltaTimeSec);
+        shuTrackBranch.set(*shuResult, iEntry, shuResult->skipped ? -12345.6 : deltaTimeSec);
+        // canvas of the draw mode of the original shuAnalysis program
+        if(develMode && outputCanvasROOTFile && aTrackBuilder->getShuPipeline()->getConfig().visualization.develCanvas){
+          TDirectory::TContext aContext(outputCanvasROOTFile);
+          const std::string canvasName = "c_shu_run"+std::to_string(myEventInfo->GetRunId())+"_evt"+std::to_string(myEventInfo->GetEventId());
+          TCanvas shuCanvas(canvasName.c_str(), canvasName.c_str(), 1200, 1000);
+          aTrackBuilder->getShuPipeline()->drawEvent(shuCanvas, *shuResult);
+          shuCanvas.Write();
+        }
+      }
+    }
     if(aTrack3D.getSegments().empty()) return false; // no reconstruction
     // one segment (alpha only, track without event hypothesis, dot) or
     // two segments (alpha + carbon): with one segment there is no carbon
@@ -505,6 +538,10 @@ int tpcReco(boost::property_tree::ptree & aConfig) {
     std::cout<<KBLU<<"Event list: "<<RST<<nFound<<KBLU<<" of "<<RST<<chunkedEvents.size()+nNoChunk<<KBLU<<" listed events found, "
 	     <<RST<<nMissing+nNoChunk<<KBLU<<" not found, "<<RST<<nFiltered<<KBLU<<" rejected by the event filter, "
 	     <<RST<<counter<<KBLU<<" with a reconstructed track"<<RST<<std::endl;
+  }
+  if(shuTreeWriter){
+    std::cout<<KBLU<<"shuAnalysis: "<<RST<<shuTreeWriter->getNFilled()<<KBLU<<" events in the tree "<<RST
+             <<shuTreeWriter->getTree()->GetName()<<KBLU<<" of "<<RST<<rootFileName<<std::endl;
   }
   outputROOTFile.Write();
   delete recoTrackPtr;

@@ -1375,9 +1375,22 @@ std::string WebGUIController::makeRecoText(const Track3D * aTrack) const {
 
   // the same printout as on the terminal (TrackBuilder), with its ANSI colour codes
   std::ostringstream out;
+  // shuAnalysis reconstruction (reconstruction.algorithm = shu): its result for the automatic track
+  auto aTrackBuilder = myEventSource->getTrackBuilder();
+  const shu::ShuEventResult * shuResult = aTrackBuilder ? aTrackBuilder->getShuResult() : nullptr;
+  const bool isShuTrack = shuResult && shuResult->processed && aTrack && aTrack==&aTrackBuilder->getTrack3D(0);
   if(!aTrack || aTrack->getSegments().empty() || aTrack->getLength()<1){
+    if(isShuTrack && shuResult->skipped) out<<KRED<<"shuAnalysis: no charge island in at least one plane, event skipped."<<RST<<std::endl;
     out<<KRED<<"No reconstructed track."<<RST<<std::endl;
     return out.str();
+  }
+  if(isShuTrack){
+    const shu::Event3D & aEvent3D = shuResult->event3D;
+    out<<KBLU<<"shuAnalysis: "<<RST<<"plane pair "<<shu::planePairName(aEvent3D.selectedPair)
+       <<(aEvent3D.isFlipped ? ", alpha and carbon end swapped (isFlipped)" : "")<<std::endl;
+    out<<KBLU<<"shuAnalysis chi2/ndf U, V, W: "<<RST
+       <<format("%.2f", shuResult->planes[0].chi2pdof)<<", "<<format("%.2f", shuResult->planes[1].chi2pdof)<<", "
+       <<format("%.2f", shuResult->planes[2].chi2pdof)<<std::endl;
   }
   if(aTrack==mySavedTrack.get()) out<<KYEL<<"Read from the output file."<<RST<<std::endl;
   out<<KBLU<<"Total length [mm]: "<<RST<<format("%3.0f", aTrack->getLength())<<std::endl;

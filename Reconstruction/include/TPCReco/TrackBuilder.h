@@ -20,6 +20,7 @@
 #include "TPCReco/GainTable.h"
 #include "TPCReco/IonRangeCalculator.h"
 #include "TPCReco/MLTrackBuilder.h"
+#include "TPCReco/ShuPipeline.h"
                 
 #include "TPCReco/EventTPC.h"
 #include "TPCReco/EventInfo.h"
@@ -94,7 +95,7 @@ public:
   /// (carbon) through the vertex to the end of the longer one (alpha); the orientation is kept
   /// and the vertex is constrained to its clicked position. The track is not changed;
   /// getdEdx(), getdEdxHisto() and getClickeddEdx() give the fit.
-  pid_type fitClickedTwoProngdEdx();
+  pid_type fitClickedTwoProngdEdx(const std::string & label="clicked 2-prong");
 
   /// result of the last dE/dx fit of a clicked track (fitLongestSegmentdEdx, fitClickedTwoProngdEdx)
   struct ClickeddEdx { pid_type eventType{pid_type::UNKNOWN}; double vertexOffset{0}, alphaRange{0}, carbonRange{0}; };
@@ -106,7 +107,20 @@ public:
   /// The track is kept when the fit fails or does not improve it. Returns true when updated.
   bool fitClickedTrackToHits();
 
+  /// reconstruction algorithm (reconstruction.algorithm): "standard" or "shu" (the shuAnalysis
+  /// pipeline of ShuPipeline.h, configured by the JSON file reconstruction.shuConfigFile)
+  const std::string & getAlgorithm() const { return myAlgorithm; }
+  bool isShuAlgorithm() const { return myShuPipeline!=nullptr; }
+  /// shuAnalysis pipeline and its result for the current event (nullptr with the standard algorithm)
+  const shu::ShuPipeline * getShuPipeline() const { return myShuPipeline.get(); }
+  const shu::ShuEventResult * getShuResult() const { return myShuPipeline ? &myShuPipeline->getResult() : nullptr; }
+
 private:
+
+  /// reconstruct() with the shuAnalysis algorithm: track = ALPHA + CARBON_12 segments from the
+  /// shuAnalysis 3D points, rec hits = shuAnalysis clean clusters; the TPCReco quantities that
+  /// shuAnalysis does not have (dE/dx fit loss and diffusion, R) are computed for this track
+  void reconstructShu();
 
   void setPressure(double aPressure);
 
@@ -265,6 +279,9 @@ private:
   int stripDiffusionMargin{-1}; //[bins], negative: projection range shrunk; parameter to be moved to configuration
   int timeDiffusionMargin{-1};  //[bins], negative: projection range shrunk; parameter to be moved to configuration
   double minTkLenghtWithHypothesis{30}; //parameter to be moved to configuration
+
+  std::string myAlgorithm{"standard"};             ///< reconstruction.algorithm
+  std::shared_ptr<shu::ShuPipeline> myShuPipeline; ///< set with reconstruction.algorithm = shu
 
 };
 #endif

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <stdexcept>
+#include <cctype>
 
 #include <TVector2.h>
 #include <TVector3.h>
@@ -98,6 +99,27 @@ TrackBuilder::TrackBuilder(boost::property_tree::ptree& myConfig) {
       std::cout<<KRED<<e.what()<<": no charge to energy conversion"<<RST<<std::endl;
     }
   }
+
+  // reconstruction algorithm: "standard" (this class) or "shu" (shuAnalysis pipeline, ShuPipeline.h)
+  myAlgorithm = myConfig.get<std::string>("reconstruction.algorithm", "standard");
+  if(myAlgorithm=="shu"){
+    shu::ShuConfig aShuConfig;
+    try {
+      aShuConfig = shu::ShuConfig::fromJsonFile(myConfig.get<std::string>("reconstruction.shuConfigFile", ""));
+    } catch (const std::exception & e) {
+      std::cerr<<KRED<<"TrackBuilder: "<<RST<<e.what()<<std::endl;
+      exit(1);
+    }
+    myShuPipeline = std::make_shared<shu::ShuPipeline>(aShuConfig);
+    std::cout<<KBLU<<"TrackBuilder: shuAnalysis reconstruction (version 2), TRandom3 seed: "<<RST
+             <<myShuPipeline->getSeed()<<KBLU<<", parameters:"<<RST<<std::endl;
+    aShuConfig.print(std::cout);
+  }
+  else if(myAlgorithm!="standard"){
+    std::cerr<<KRED<<"TrackBuilder: unknown reconstruction.algorithm: "<<RST<<myAlgorithm
+             <<KRED<<" (allowed: standard, shu)"<<RST<<std::endl;
+    exit(1);
+  }
 }
 /////////////////////////////////////////////////////////
 /////////////////////////////////////////////////////////
@@ -114,6 +136,7 @@ void TrackBuilder::setGeometry(std::shared_ptr<GeometryTPC> aGeometryPtr){
   phiPitchDirection[definitions::projection_type::DIR_U] = myGeometryPtr->GetStripPitchVector(definitions::projection_type::DIR_U).Phi();
   phiPitchDirection[definitions::projection_type::DIR_V] = myGeometryPtr->GetStripPitchVector(definitions::projection_type::DIR_V).Phi();
   phiPitchDirection[definitions::projection_type::DIR_W] = myGeometryPtr->GetStripPitchVector(definitions::projection_type::DIR_W).Phi();
+  if(myShuPipeline) myShuPipeline->setGeometry(aGeometryPtr);
 }
 /////////////////////////////////////////////////////////
 /////////////////////////////////////////////////////////
@@ -260,6 +283,10 @@ void TrackBuilder::setEvent(std::shared_ptr<EventTPC> aEvent){
 /////////////////////////////////////////////////////////
 void TrackBuilder::reconstruct(){
 
+  if(myShuPipeline){ // reconstruction.algorithm = shu
+    reconstructShu();
+    return;
+  }
   mydEdxHisto = TH1F();
   hTimeProjection.Reset();  
   for(int iDir=definitions::projection_type::DIR_U;iDir<=definitions::projection_type::DIR_W;++iDir){
@@ -309,6 +336,58 @@ void TrackBuilder::reconstruct(){
   std::cout<<KBLU<<"Reconstructed track: "<<RST<<std::endl;
   std::cout<<myEventPtr->GetEventInfo()<<std::endl;
   std::cout<<aTrackCandidate<<std::endl;
+}
+/////////////////////////////////////////////////////////
+/////////////////////////////////////////////////////////
+void TrackBuilder::reconstructShu(){
+
+  mydEdxHisto = TH1F();
+  myClickeddEdx = ClickeddEdx();
+  myLongestAlphaEnd = 0.0;
+  myTrack3DSeed = TrackSegment3D();
+  hTimeProjection.Reset();
+
+  // shuAnalysis: denoising, 2D reconstruction, 3D geometry (MODULES 1-3)
+  const shu::ShuEventResult & aResult = myShuPipeline->reconstruct(*myEventPtr);
+
+  // rec hits = shuAnalysis clean clusters: shown by the GUIs, used for the TPCReco quantities
+  for(int iDir=definitions::projection_type::DIR_U;iDir<=definitions::projection_type::DIR_W;++iDir){
+    if(aResult.clean[iDir]) myRawHits[iDir] = *aResult.clean[iDir];
+    myRecHits[iDir] = myRawHits[iDir];
+    hTimeProjection.Add(myRecHits[iDir].ProjectionX("hTimeProjection"));
+  }
+
+  // TPCReco track: ALPHA (vertex -> alpha end) + CARBON_12 (vertex -> carbon end); empty if skipped
+  myFittedTrack = myShuPipeline->makeTrack3D(aResult, myRawHits);
+  if(!myFittedTrack.getSegments().empty()){
+    myProfileBuilder.fill(myFittedTrack);
+    const shu::TPCRecoCompatConfig & compat = myShuPipeline->getConfig().tpcreco;
+    // TPCReco dE/dx fit of this 2-prong track, vertex constrained to the shuAnalysis vertex; the
+    // shuAnalysis geometry is NOT changed, only the fit loss and the diffusion are stored
+    if(compat.dEdxFit && fitClickedTwoProngdEdx("shuAnalysis 2-prong")!=pid_type::UNKNOWN){
+      const HypothesisFit aFit = getHypothesisFit();
+      myFittedTrack.setHypothesisFitLoss(aFit.loss);
+      for(auto & aSegment: myFittedTrack.getSegments()) aSegment.setDiffusion(aFit.diffusion);
+    }
+    // charge -> energy (gain table) and R = Q/(G_raw E_dep) with E_dep from the shuAnalysis ranges
+    GainTable::Entry gains;
+    if(getRunGains(gains)){
+      myFittedTrack.setChargeGain(gains.gainCal);
+      if(compat.chargeRatio){
+        HypothesisFit shuRanges;
+        shuRanges.eventType = C12_ALPHA;
+        shuRanges.alphaRange = myFittedTrack.getSegments().front().getLength();
+        shuRanges.carbonRange = myFittedTrack.getSegments().back().getLength();
+        shuRanges.recoilPID = pid_type::CARBON_12;
+        myFittedTrack.setChargeRatio(getChargeRatio(myFittedTrack.getIntegratedCharge(myFittedTrack.getLength()),
+                                                    gains.gainRaw, shuRanges));
+      }
+    }
+  }
+  std::cout<<KBLU<<"Reconstructed track (shuAnalysis): "<<RST<<std::endl;
+  std::cout<<myEventPtr->GetEventInfo()<<std::endl;
+  if(aResult.skipped) std::cout<<KRED<<"shuAnalysis: no charge island in at least one plane - event skipped"<<RST<<std::endl;
+  else std::cout<<myFittedTrack<<std::endl;
 }
 /////////////////////////////////////////////////////////
 /////////////////////////////////////////////////////////
@@ -1369,7 +1448,7 @@ pid_type TrackBuilder::fitLongestSegmentdEdx(){
 }
 /////////////////////////////////////////////////////////
 /////////////////////////////////////////////////////////
-pid_type TrackBuilder::fitClickedTwoProngdEdx(){
+pid_type TrackBuilder::fitClickedTwoProngdEdx(const std::string & label){
 
   mydEdxHisto = TH1F();
   myClickeddEdx = ClickeddEdx();
@@ -1388,7 +1467,7 @@ pid_type TrackBuilder::fitClickedTwoProngdEdx(){
   const double vertexPosition = (alpha.getStart() - carbon.getEnd())*aLine.getTangent().Unit();
   TH1F hChargeProfile = myProfileBuilder.getSegmentProfile(aLine);
   if(!(hChargeProfile.GetMaximum()>0)){
-    std::cout<<KRED<<"dE/dx fit of the clicked 2-prong track: no charge along it."<<RST<<std::endl;
+    std::cout<<KRED<<"dE/dx fit of the "<<label<<" track: no charge along it."<<RST<<std::endl;
     return pid_type::UNKNOWN;
   }
   hChargeProfile.Scale(1.0/hChargeProfile.GetMaximum());
@@ -1405,15 +1484,18 @@ pid_type TrackBuilder::fitClickedTwoProngdEdx(){
   mydEdxFitter.clearVertexConstraint();
   HypothesisFit aFit = getHypothesisFit();
   if(aFit.eventType==pid_type::UNKNOWN || !(aFit.loss>0)){
-    std::cout<<KRED<<"dE/dx fit of the clicked 2-prong track failed."<<RST<<std::endl;
+    std::cout<<KRED<<"dE/dx fit of the "<<label<<" track failed."<<RST<<std::endl;
     return pid_type::UNKNOWN;
   }
   mydEdxHisto = aFit.fittedHisto;
   mydEdxHisto.SetDirectory(0);
   myClickeddEdx = {aFit.eventType, aFit.vertexOffset, aFit.alphaRange, aFit.carbonRange};
-  std::cout<<KGRN<<"Clicked 2-prong dE/dx fit: "<<aFit.eventType<<", vertex at "<<aFit.vertexOffset
-           <<" mm (clicked "<<vertexPosition<<" mm), alpha range: "<<aFit.alphaRange<<" mm (clicked "<<alpha.getLength()
-           <<" mm), carbon range: "<<aFit.carbonRange<<" mm (clicked "<<carbon.getLength()<<" mm), diffusion: "
+  // printout as before for a clicked track ("Clicked 2-prong ... (clicked ...)")
+  const std::string title = label.empty() ? label : std::string(1, char(std::toupper(label[0]))) + label.substr(1);
+  const char * given = label=="clicked 2-prong" ? "clicked" : "given";
+  std::cout<<KGRN<<title<<" dE/dx fit: "<<aFit.eventType<<", vertex at "<<aFit.vertexOffset
+           <<" mm ("<<given<<" "<<vertexPosition<<" mm), alpha range: "<<aFit.alphaRange<<" mm ("<<given<<" "<<alpha.getLength()
+           <<" mm), carbon range: "<<aFit.carbonRange<<" mm ("<<given<<" "<<carbon.getLength()<<" mm), diffusion: "
            <<aFit.diffusion<<" mm/sqrt(cm), fit loss: "<<aFit.loss<<RST<<std::endl;
   return aFit.eventType;
 }
