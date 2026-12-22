@@ -10,6 +10,7 @@ void ReactionLibrary::RegisterReaction(std::unique_ptr<Reaction> reaction, doubl
 void ReactionLibrary::Init() {
     auto nReactions = reactions.size();
     selectionHelperHisto = std::make_unique<TH1D>("", "", nReactions, 0, nReactions);
+    selectionHelperHisto->SetDirectory(nullptr); // owned here, not by the ROOT file open at this moment
     for (auto i = 0U; i < reactions.size(); i++) {
         selectionHelperHisto->SetBinContent(i + 1, reactions[i].BR);
     }

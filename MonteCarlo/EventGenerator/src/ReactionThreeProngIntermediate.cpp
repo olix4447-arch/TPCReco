@@ -90,6 +90,7 @@ std::pair<double, double> ReactionThreeProngIntermediate::SelectIntermediateStat
             throw std::runtime_error(
                     "ReactionThreeProngIntermediate: at least one intermediate state has to be provided!");
         brHelperHisto = std::make_unique<TH1D>("hLibraryHelper", "", nStates, 0, nStates);
+        brHelperHisto->SetDirectory(nullptr); // owned here, not by the ROOT file open at this moment
         for (auto i = 0U; i < intermediateStates.size(); i++)
         {
             brHelperHisto->SetBinContent(i + 1, intermediateStates[i].branchingRatio);
