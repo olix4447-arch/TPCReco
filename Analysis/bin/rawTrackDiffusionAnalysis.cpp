@@ -424,7 +424,8 @@ int analyzeTrackDiffusion(const boost::property_tree::ptree aConfig){
     // initialize pedestal removal parameters for EventSource: cell windows from the optional "pedestal"
     // block, removal from removePedestal (was find("pedestal")->second: a crash without the block, and
     // removePedestal / --removePedestal were ignored)
-    boost::property_tree::ptree pedestalConfig = aConfig.get_child("pedestal", boost::property_tree::ptree());
+    const boost::property_tree::ptree noPedestalConfig; // named: get_child() with a temporary default is deleted in new Boost
+    boost::property_tree::ptree pedestalConfig = aConfig.get_child("pedestal", noPedestalConfig);
     pedestalConfig.put("remove", removePedestal);
     dynamic_cast<EventSourceGRAW*>(myEventSource.get())->configurePedestal(pedestalConfig);
     }
