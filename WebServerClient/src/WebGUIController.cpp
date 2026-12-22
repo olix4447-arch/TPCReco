@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -30,10 +31,13 @@
 #include "TPCReco/GUI_commons.h"
 #include "TPCReco/ResourcePath.h"
 #include "TPCReco/Track3D.h"
+#include "TPCReco/TrackSegment3D.h"
 #include "TPCReco/TrackBuilder.h"
 #include "TPCReco/colorText.h"
 
 #include "TPCReco/WebGUIController.h"
+#include <cstdint>
+#include <cstdio>
 
 using crow::json::wvalue;
 using definitions::projection_type;
@@ -133,7 +137,15 @@ const std::vector<std::string> WebGUIController::eventTypeNames = {
 WebGUIController::WebGUIController(const boost::property_tree::ptree & aConfig){
 
   myConfig = aConfig;
-  myStartConfig = aConfig;
+  // the GUI shows the reconstruction: it needs a TrackBuilder
+  if(!myConfig.get<bool>("reconstruction.enabled", true)){
+    std::cout<<"tpcWebGUI: reconstruction.enabled=false ignored"<<std::endl;
+    myConfig.put("reconstruction.enabled", true);
+  }
+  myStartConfig = myConfig;
+  // event list: read before the event source is made, as without input.dataFile the GRAW files of the
+  // first listed event found in input.eventListDataPath are the input (EventLoop, as in tpcReco)
+  myEventLoop.init(myConfig, EventLoop::order_type::listed);
   myFileOutput = std::make_shared<FileOutput>(myConfig);
   myEventSource = EventSourceFactory::makeEventSourceObject(myConfig);
   setWorkMode();
@@ -154,24 +166,16 @@ WebGUIController::WebGUIController(const boost::property_tree::ptree & aConfig){
   isRecoModeOn = myConfig.get<bool>("display.recoMode", false) && canRecoMode();
   isRateDisplayOn = myConfig.get<bool>("display.rate", false) && canRate();
 
-  const std::string eventListFile = myConfig.get<std::string>("input.eventList", "");
-  if(eventListFile.size()){
+  if(myEventLoop.isList()){
     if(myWorkMode!=M_OFFLINE_GRAW_MODE && myWorkMode!=M_OFFLINE_NGRAW_MODE){
       throw std::runtime_error("input.eventList: only for GRAW input (OFFLINE)");
     }
-    myEventList = readEventList(eventListFile);
-    // default data directory: the one above the run directory of the input files
-    myEventListDataDir = myConfig.get<std::string>("input.eventListDataPath", "");
-    if(myEventListDataDir.empty()){
-      std::string firstFile = myConfig.get<std::string>("input.dataFile");
-      firstFile = firstFile.substr(0, firstFile.find(','));
-      myEventListDataDir = fs::path(firstFile).parent_path().parent_path().string();
-    }
-    if(myEventList.size()){
+    if(myEventLoop.size()){
       std::string error = loadListedEvent(0);
       if(error.size()) std::cerr<<KRED<<"WebGUIController: "<<RST<<error<<std::endl;
     }
   }
+  loadMLPoints();
 
   eventLoaded();
 }
@@ -192,24 +196,6 @@ void WebGUIController::setWorkMode(){
   else throw std::runtime_error("Unknown event source type");
 }
 /////////////////////////////////////////////////////////
-/////////////////////////////////////////////////////////
-std::vector<WebGUIController::ListedEvent> WebGUIController::readEventList(const std::string & fileName){
-
-  std::vector<ListedEvent> events;
-
-  // the parser of tpcReco --input.eventList (EventList.h); the GUI steps through the runs and chunks
-  // of the listed events, so every line needs "runId , entry , eventId"; the order of the file is kept
-  for(const auto & aEvent: ::readEventList(fileName)){
-    if(!aEvent.hasRun() || !aEvent.hasEntry()){
-      throw std::runtime_error("input.eventList: expected 'runId , entry , eventId' lines in "+fileName
-                               +" (event "+std::to_string(aEvent.eventId)+")");
-    }
-    events.push_back({aEvent.runId, static_cast<unsigned long>(aEvent.entry), aEvent.eventId});
-  }
-  std::cout<<KBLU<<"WebGUIController: event list "<<RST<<fileName<<KBLU<<": "<<RST
-           <<events.size()<<KBLU<<" events"<<RST<<std::endl;
-  return events;
-}
 /////////////////////////////////////////////////////////
 /////////////////////////////////////////////////////////
 std::string WebGUIController::openRun(const std::string & files){
@@ -238,8 +224,7 @@ std::string WebGUIController::openRun(const std::string & files){
     std::string error = openFile(files);
     if(error.size()) return error;
   }
-  myEventList.clear(); // the arrows step through the run (and its chunks)
-  myListPosition = -1;
+  myEventLoop.clear(); // the arrows step through the run (and its chunks)
   myDataSetName.clear();
   return "";
 }
@@ -263,7 +248,8 @@ std::string WebGUIController::openDataSet(const std::string & jsonPath){
   };
   boost::property_tree::ptree aConfig = myStartConfig;
   aConfig.put("input.eventList", "");
-  for(const std::string key: {"eventList", "eventListDataPath", "geometryFile", "dataFile"}){
+  // gainMapFile: relative gain map g(X_DET) of the run's campaign (makeRunList.py); not in the data set: start-up value
+  for(const std::string key: {"eventList", "eventListDataPath", "geometryFile", "gainMapFile", "dataFile"}){
     auto value = aDataSet.get_optional<std::string>("input."+key);
     if(!value || value->empty()) continue;
     std::string path = *value;
@@ -273,17 +259,29 @@ std::string WebGUIController::openDataSet(const std::string & jsonPath){
       path.clear();
       while(std::getline(aStream, item, ',')) path += (path.empty() ? "" : ",") + relativeTo(item);
     }
-    else if(key=="geometryFile"){ // a resources file or a path relative to the data set
+    else if(key=="geometryFile" || key=="gainMapFile"){ // a resources file or a path relative to the data set
       path = ResourcePath::resolve(*value);
       if(!fs::exists(path)) path = relativeTo(*value);
     }
     else path = relativeTo(path);
     aConfig.put("input."+key, path);
   }
+  // network points of the data set (display.mlPointsFile, path relative to the data set); none: no markers
+  const std::string mlPointsFile = aDataSet.get<std::string>("display.mlPointsFile", "");
+  aConfig.put("display.mlPointsFile", relativeTo(mlPointsFile));
   for(const std::string group: {"conditions", "pedestal", "hitFilter", "beamParameters"}){
     auto aGroup = aDataSet.get_child_optional(group);
     if(!aGroup) continue;
     for(const auto & item: *aGroup) aConfig.put(group+"."+item.first, item.second.data());
+  }
+  // reconstruction settings of the data set, e.g. the ML model of its pressure and beam energy (tfModelPath,
+  // relative to the data set, inputDim, outputDim, ...): whole subtrees, as some hold arrays. The event source,
+  // and with it the TrackBuilder and its model, is made again below; none: the start-up settings.
+  if(auto aGroup = aDataSet.get_child_optional("reconstruction")){
+    for(const auto & item: *aGroup){
+      if(item.first=="tfModelPath") aConfig.put("reconstruction.tfModelPath", relativeTo(item.second.data()));
+      else aConfig.put_child("reconstruction."+item.first, item.second);
+    }
   }
   const std::string name = aDataSet.get<std::string>("name", fs::path(jsonPath).stem().string());
   const std::string eventListFile = aDataSet.get<std::string>("input.eventList", "").empty() ? "" :
@@ -304,8 +302,7 @@ std::string WebGUIController::openDataSet(const std::string & jsonPath){
     if(error.size()) return error;
     error = checkGrawFileCount(files);
     if(error.size()) return error;
-    myEventList.clear();
-    myListPosition = -1;
+    myEventLoop.clear();
     myDataSetName = name;
     myEventSource->loadDataFile(files);
     myEventSource->loadFileEntry(0);
@@ -319,7 +316,7 @@ std::string WebGUIController::openDataSet(const std::string & jsonPath){
   }
   if(dataDir.empty()) return "The data set "+name+" needs input.eventListDataPath.";
   std::vector<ListedEvent> events;
-  try { events = readEventList(eventListFile); }
+  try { events = readNavigableEventList(eventListFile); }
   catch(const std::exception & e){ return e.what(); }
   if(events.empty()) return "No events in the event list "+eventListFile;
 
@@ -332,9 +329,7 @@ std::string WebGUIController::openDataSet(const std::string & jsonPath){
   aConfig.put("input.singleAsadGrawFile", files.size()>1);
   std::string error = replaceEventSource(aConfig);
   if(error.size()) return error;
-  myEventList = events;
-  myEventListDataDir = dataDir;
-  myListPosition = -1;
+  myEventLoop.init(aConfig, events, dataDir, EventLoop::order_type::listed, eventListFile);
   myDataSetName = name;
 
   error = loadListedEvent(0);
@@ -343,69 +338,15 @@ std::string WebGUIController::openDataSet(const std::string & jsonPath){
     aEvent->setHitFilterConfig(filter_type::threshold, myConfig);
   }
   std::cout<<KBLU<<"WebGUIController: data set "<<RST<<myDataSetName<<KBLU<<" ("<<RST<<jsonPath
-           <<KBLU<<"): "<<RST<<myEventList.size()<<KBLU<<" events"<<RST<<std::endl;
+           <<KBLU<<"): "<<RST<<myEventLoop.size()<<KBLU<<" events"<<RST<<std::endl;
   eventLoaded();
   return error;
 }
 /////////////////////////////////////////////////////////
 /////////////////////////////////////////////////////////
-std::size_t WebGUIController::framesPerChunk(long runId){
-
-  auto it = myFramesPerChunk.find(runId);
-  if(it!=myFramesPerChunk.end()) return it->second;
-  std::vector<std::string> files = findGrawRunFiles(myEventListDataDir, runId, 0);
-  std::size_t nFrames = 0;
-  if(files.size()){
-    graw::GrawFile aFile;
-    if(aFile.open(files.front())) nFrames = aFile.nFrames();
-  }
-  if(nFrames) myFramesPerChunk[runId] = nFrames;
-  return nFrames;
-}
-/////////////////////////////////////////////////////////
-/////////////////////////////////////////////////////////
-int WebGUIController::currentChunk() const {
-
-  // ..._<chunk>.graw
-  const std::string path = myEventSource->getCurrentPath();
-  const std::size_t end = path.rfind(".graw");
-  if(end==std::string::npos || end<4) return -1;
-  try { return std::stoi(path.substr(end-4, 4)); }
-  catch(const std::exception &){ return -1; }
-}
-/////////////////////////////////////////////////////////
-/////////////////////////////////////////////////////////
 std::string WebGUIController::loadListedEvent(long position){
 
-  if(position<0 || position>=(long)myEventList.size()) return "No such event in the event list.";
-  const ListedEvent & aEvent = myEventList[position];
-  if(aEvent.eventId<aEvent.entry) return "Event list: event id smaller than the entry, line "+std::to_string(position+1);
-  // chunk of the event: all chunks of a run have the same number of frames (but the last)
-  const std::size_t nFrames = framesPerChunk(aEvent.runId);
-  if(!nFrames){
-    return "Event list: no GRAW files of run "+std::to_string(aEvent.runId)+" in "+myEventListDataDir;
-  }
-  const int chunk = (aEvent.eventId - aEvent.entry)/nFrames;
-  const bool isLoaded = myEventSource->getCurrentEvent() &&
-                        myEventSource->getCurrentEvent()->GetEventInfo().GetRunId()==aEvent.runId &&
-                        currentChunk()==chunk;
-  if(!isLoaded){
-    std::vector<std::string> files = findGrawRunFiles(myEventListDataDir, aEvent.runId, chunk);
-    if(files.empty()){
-      return "Event list: no chunk "+std::to_string(chunk)+" of run "+std::to_string(aEvent.runId)+" in "+myEventListDataDir;
-    }
-    std::string fileList;
-    for(const auto & aFile: files) fileList += (fileList.empty() ? "" : ",") + aFile;
-    myEventSource->loadDataFile(fileList);
-  }
-  myEventSource->loadFileEntry(aEvent.entry);
-  if(myEventSource->currentEventId()!=aEvent.eventId) myEventSource->loadEventId(aEvent.eventId);
-  myListPosition = position;
-  if(myEventSource->currentEventId()!=aEvent.eventId){
-    return "Event list: event "+std::to_string(aEvent.eventId)+" not found in chunk "+std::to_string(chunk)
-           +" of run "+std::to_string(aEvent.runId);
-  }
-  return "";
+  return myEventLoop.load(*myEventSource, position);
 }
 /////////////////////////////////////////////////////////
 /////////////////////////////////////////////////////////
@@ -414,7 +355,10 @@ WebGUIController::~WebGUIController(){ close(); }
 /////////////////////////////////////////////////////////
 void WebGUIController::close(){
 
+  // events saved more than once: only the last save is kept
+  std::string outputFileName = myFileOutput ? myFileOutput->getFileName() : "";
   myFileOutput.reset();
+  if(!outputFileName.empty()) FileOutput::keepLastEntryPerEvent(outputFileName);
   myEventSource.reset();
 }
 /////////////////////////////////////////////////////////
@@ -461,7 +405,9 @@ std::string WebGUIController::getDisplayMode() const {
   if(isRecoModeOn) return "reco";
   if(myConfig.get<bool>("display.develMode", false)) return "devel";
   if(myConfig.get<bool>("display.technicalMode", false)) return "technical";
-  return "raw";
+  // raw data: ONLINE, or on request; otherwise rec hits, fitted track and its printout
+  if(isOnline() || myConfig.get<bool>("display.rawMode", false)) return "raw";
+  return "standard";
 }
 /////////////////////////////////////////////////////////
 /////////////////////////////////////////////////////////
@@ -469,7 +415,30 @@ void WebGUIController::eventLoaded(){
 
   isNewEvent = true;
   isManualTrackUnsaved = false;
+  isTrackBuilderManual = false; // a newly loaded event is reconstructed automatically
   refresh();
+}
+/////////////////////////////////////////////////////////
+/////////////////////////////////////////////////////////
+void WebGUIController::fitClickedTrackdEdx(){
+
+  myProfileMatches.clear();
+  if(!myClickedTrack) return;
+  auto aTrackBuilder = myEventSource->getTrackBuilder();
+  // 2-prong: dE/dx fit as in the automatic reconstruction (12C + alpha allowed)
+  if(!isClickedThreeProng) aTrackBuilder->fitClickedTwoProngdEdx();
+  // 3-prong: dE/dx fit of the longest segment (alpha only), the shorter alphas shifted along it
+  // -> lengths from dE/dx
+  if(isClickedThreeProng && aTrackBuilder->fitLongestSegmentdEdx()!=pid_type::UNKNOWN){
+    myProfileMatches.resize(myClickedTrack->getSegments().size());
+    for(size_t iSegment=1;iSegment<myProfileMatches.size();++iSegment){
+      myProfileMatches[iSegment] = aTrackBuilder->matchToLongestAlpha(myClickedTrack->getSegments().at(iSegment));
+      const auto & aMatch = myProfileMatches[iSegment];
+      std::cout<<KBLU<<"Alpha "<<iSegment+1<<": "<<RST<<"length "<<myClickedTrack->getSegments().at(iSegment).getLength()
+               <<" mm, matched to the longest alpha with delta "<<aMatch.delta<<" mm -> length from dE/dx "
+               <<aMatch.length<<" mm (scale "<<aMatch.scale<<")"<<std::endl;
+    }
+  }
 }
 /////////////////////////////////////////////////////////
 /////////////////////////////////////////////////////////
@@ -478,17 +447,35 @@ void WebGUIController::refresh(){
   // equivalent of MainFrame::Update() without the drawing, which is done on demand by getView()
   myRecoTool->reset(isRecoModeOn);
   isManualTrackShown = false;
+  isTrackLineOutdated = false;
   if(!myEventSource || !myEventSource->numberOfEvents()) return;
+  // events rejected by the event filter are not reconstructed when loaded (EventSourceBase::fillEventTPC):
+  // reconstruct the shown event here, otherwise the TrackBuilder still holds the previous event's track.
+  // Done once per event (cached), before readSavedRecoEvent() may put a saved track in the TrackBuilder.
+  myEventSource->getRecoEvent();
   if(isNewEvent){
     myClickedTrack.reset();
     if(isOnline()) updateEventRate();
     readSavedRecoEvent();
-    // automatic output once per loaded event, unless already written; in manual RECO mode
-    // the event is written on "Next event" with the clicked track instead
-    if(myFileOutput && !isRecoModeOn && !mySavedTrack) myFileOutput->update(myEventSource);
+    // an event is written on "Next event" (writeCurrentEvent); ONLINE mode, without navigation:
+    // automatic output once per loaded event
+    if(myFileOutput && isOnline()) myFileOutput->update(myEventSource);
   }
-  // a track read back from the output file is shown as the (saved) clicked track
-  if(isRecoModeOn && mySavedTrack) isManualTrackShown = true;
+  // manual RECO mode, a clicked track read back from the output file (coming back to an event, or
+  // switching the mode on): its dE/dx fit again (the fit is not stored); the saved track itself is
+  // not changed
+  if(isRecoModeOn && mySavedTrack && myClickedTrack!=mySavedTrack && mySavedTrack->getSegments().size()>=2){
+    bool isAllAlpha = true;
+    for(const auto & aSegment: mySavedTrack->getSegments()) isAllAlpha &= aSegment.getPID()==pid_type::ALPHA;
+    isClickedThreeProng = isAllAlpha;
+    myEventSource->getTrackBuilder()->setClickedTrack(*mySavedTrack);
+    isTrackBuilderManual = true; // the automatic reconstruction is made again when RECO mode is left
+    myClickedTrack = mySavedTrack;
+    fitClickedTrackdEdx();
+  }
+  // manual RECO mode: the shown track (read back from the output file, fitted clicked or automatic)
+  // is the starting point: its points as clicked points
+  seedRecoTool();
   isNewEvent = false;
 }
 /////////////////////////////////////////////////////////
@@ -533,11 +520,49 @@ unsigned long WebGUIController::updateEventLog(unsigned long eventType){
 }
 /////////////////////////////////////////////////////////
 /////////////////////////////////////////////////////////
-void WebGUIController::writeManualReco(unsigned long eventType){
+void WebGUIController::seedRecoTool(){
 
-  if(!myFileOutput) return;
-  // already in the output file, unchanged: not written again
-  if(mySavedTrack && !isManualTrackUnsaved && eventType==mySavedEventType) return;
+  if(!isRecoModeOn || !myEventSource || !myEventSource->numberOfEvents()) return;
+  const Track3D & aTrack = displayedTrack();
+  const auto & segments = aTrack.getSegments();
+  if(segments.empty() || aTrack.getLength()<1) return;
+  // point at the fraction f of the segment (0: start, 1: end) in the U, V, W projections:
+  // (time [mm], strip coordinate [mm])
+  auto project = [](const TrackSegment3D & aSegment, double f){
+    ManualRecoTool::Point3P aPoint;
+    for(int strip_dir=projection_type::DIR_U;strip_dir<=projection_type::DIR_W;++strip_dir){
+      const TrackSegment2D & aProjection = aSegment.get2DProjection(strip_dir, 0, aSegment.getLength());
+      const TVector3 aPos = aProjection.getStart() + f*(aProjection.getEnd() - aProjection.getStart());
+      aPoint.at(strip_dir) = {aPos.X(), aPos.Y()};
+    }
+    return aPoint;
+  };
+  std::vector<ManualRecoTool::Point3P> points;
+  if(myRecoTool->getMode()==ManualRecoTool::Mode::TwoProng){
+    // the common vertex (start of the segments), then the end of each segment
+    points.push_back(project(segments.front(), 0.0));
+    for(const auto & aSegment: segments) points.push_back(project(aSegment, 1.0));
+  }
+  else {
+    // two points on each track, not the vertex (which would pin the track lines to the old vertex
+    // and bias the new one): the middle and the end of the track
+    for(const auto & aSegment: segments){
+      points.push_back(project(aSegment, 0.5));
+      points.push_back(project(aSegment, 1.0));
+    }
+  }
+  myRecoTool->setPoints(points);
+  isManualTrackShown = true;
+  isTrackLineOutdated = false;
+}
+/////////////////////////////////////////////////////////
+/////////////////////////////////////////////////////////
+void WebGUIController::writeCurrentEvent(unsigned long eventType){
+
+  // the state shown: RECO mode the saved / fitted clicked / automatic track, otherwise the automatic
+  // reconstruction, with the event type bits; an earlier save of the event is replaced when the file
+  // is closed (FileOutput::keepLastEntryPerEvent)
+  if(!myFileOutput || isOnline() || !myEventSource || !myEventSource->numberOfEvents()) return;
   eventraw::EventInfo aEventInfo = myEventSource->getCurrentEvent()->GetEventInfo();
   aEventInfo.SetEventType(eventType);
   myFileOutput->update(myEventSource, aEventInfo, displayedTrack());
@@ -561,9 +586,27 @@ void WebGUIController::readSavedRecoEvent(){
 /////////////////////////////////////////////////////////
 const Track3D & WebGUIController::displayedTrack() const {
 
-  if(mySavedTrack) return *mySavedTrack;
+  // manual RECO mode: the track read from the output file or the fitted clicked track;
+  // otherwise the automatic reconstruction
+  if(isRecoModeOn && mySavedTrack) return *mySavedTrack;
   if(isRecoModeOn && myClickedTrack) return *myClickedTrack;
   return myEventSource->getTrackBuilder()->getTrack3D(0);
+}
+/////////////////////////////////////////////////////////
+/////////////////////////////////////////////////////////
+void WebGUIController::leaveRecoMode(){
+
+  if(!myEventSource || !myEventSource->numberOfEvents()) return;
+  // nothing is written here: an event is saved only on "Next event"
+  myClickedTrack.reset();
+  isManualTrackUnsaved = false;
+  isManualTrackShown = false;
+  // "Fit segments" replaced the automatic reconstruction in the TrackBuilder: made again
+  if(isTrackBuilderManual){
+    myEventSource->getTrackBuilder()->reconstruct();
+    isTrackBuilderManual = false;
+  }
+  readSavedRecoEvent(); // "Fit segments" / "Clear track" forgot the track read from the output file
 }
 /////////////////////////////////////////////////////////
 /////////////////////////////////////////////////////////
@@ -652,18 +695,19 @@ std::string WebGUIController::checkGrawFileCount(const std::string & files) cons
 std::string WebGUIController::replaceEventSource(boost::property_tree::ptree & aConfig){
 
   std::shared_ptr<EventSourceBase> aEventSource;
+  aConfig.put("reconstruction.enabled", true); // e.g. from a data set: the GUI needs the TrackBuilder
   try { aEventSource = EventSourceFactory::makeEventSourceObject(aConfig); }
   catch(const std::exception & e){ return std::string("Cannot open the input: ")+e.what(); }
   if(!aEventSource) return "Cannot open the input.";
   myConfig = aConfig;
   myEventSource = aEventSource;
   setWorkMode();
-  myFramesPerChunk.clear();
   myRangeCalculator.setGasPressure(myConfig.get<double>("conditions.pressure"));
   myRangeCalculator.setGasTemperature(myConfig.get<double>("conditions.temperature"));
   myRecoTool->setGeometry(myEventSource->getGeometry());
   myClickedTrack.reset();
   mySavedTrack.reset();
+  loadMLPoints();
   return "";
 }
 /////////////////////////////////////////////////////////
@@ -705,10 +749,10 @@ std::string WebGUIController::execute(const crow::json::rvalue & command){
   if(cmd=="next"){
     if(!canNavigate()) return "Event navigation is disabled in ONLINE mode.";
     unsigned long aEventType = updateEventLog(eventType());
-    if(isRecoModeOn) writeManualReco(aEventType);
-    if(myEventList.size()){ // event list: the next listed event
-      if(myListPosition+1>=(long)myEventList.size()) return "Last event of the event list.";
-      std::string error = loadListedEvent(myListPosition+1);
+    writeCurrentEvent(aEventType);
+    if(myEventLoop.size()){ // event list: the next listed event
+      if(myEventLoop.position()+1>=(long)myEventLoop.size()) return "Last event of the event list.";
+      std::string error = loadListedEvent(myEventLoop.position()+1);
       eventLoaded();
       return error;
     }
@@ -725,9 +769,9 @@ std::string WebGUIController::execute(const crow::json::rvalue & command){
   else if(cmd=="previous"){
     if(!canGoBack()) return "Previous event is not available in this mode.";
     updateEventLog(eventType());
-    if(myEventList.size()){ // event list: the previous listed event
-      if(myListPosition<=0) return "First event of the event list.";
-      std::string error = loadListedEvent(myListPosition-1);
+    if(myEventLoop.size()){ // event list: the previous listed event
+      if(myEventLoop.position()<=0) return "First event of the event list.";
+      std::string error = loadListedEvent(myEventLoop.position()-1);
       eventLoaded();
       return error;
     }
@@ -758,10 +802,10 @@ std::string WebGUIController::execute(const crow::json::rvalue & command){
   }
   else if(cmd=="gotoListPosition"){ // 1-based position in the event list
     if(!canNavigate()) return "Event navigation is disabled in ONLINE mode.";
-    if(myEventList.empty()) return "No event list loaded (input.eventList).";
+    if((myEventLoop.size()==0)) return "No event list loaded (input.eventList).";
     long int position = command["position"].i();
-    if(position<1 || position>(long)myEventList.size())
-      return "List position must be between 1 and "+std::to_string(myEventList.size())+".";
+    if(position<1 || position>(long)myEventLoop.size())
+      return "List position must be between 1 and "+std::to_string(myEventLoop.size())+".";
     std::string error = loadListedEvent(position-1);
     eventLoaded();
     return error;
@@ -777,6 +821,7 @@ std::string WebGUIController::execute(const crow::json::rvalue & command){
     else if(option=="autoZoom"){ isAutozoomOn = value; return ""; }
     else if(option=="recoMode"){
       if(value && !canRecoMode()) return "Manual reconstruction is not available in this mode.";
+      if(!value && isRecoModeOn) leaveRecoMode();
       isRecoModeOn = value;
     }
     else if(option=="deconvolution"){
@@ -786,6 +831,7 @@ std::string WebGUIController::execute(const crow::json::rvalue & command){
         return "Deconvolution not available: no detector response (reconstruction.deconvolutionResponseFile).";
       }
       if(myEventSource->numberOfEvents()) aTrackBuilder->reconstruct();
+      isTrackBuilderManual = false;
       myClickedTrack.reset();
       mySavedTrack.reset(); // the new reconstruction is shown, not the one read from the output file
     }
@@ -813,6 +859,7 @@ std::string WebGUIController::execute(const crow::json::rvalue & command){
       myRecoTool = ManualRecoTool::create(*aMode);
       myRecoTool->setGeometry(myEventSource->getGeometry());
       myRecoTool->reset(isRecoModeOn);
+      seedRecoTool(); // the points of the shown track, in the convention of the new mode
     }
   }
   else if(cmd=="recoAddSegment"){
@@ -821,7 +868,8 @@ std::string WebGUIController::execute(const crow::json::rvalue & command){
   }
   else if(cmd=="recoClick"){
     if(!isRecoModeOn) return "Manual reconstruction mode is off.";
-    myRecoTool->click(command["dir"].i(), command["x"].d(), command["y"].d());
+    // a new point: the shown track is out of date until the next fit
+    if(myRecoTool->click(command["dir"].i(), command["x"].d(), command["y"].d())) isTrackLineOutdated = true;
   }
   else if(cmd=="recoMovePoint"){
     if(!isRecoModeOn) return "Manual reconstruction mode is off.";
@@ -829,37 +877,30 @@ std::string WebGUIController::execute(const crow::json::rvalue & command){
     if(index<0 || !myRecoTool->movePoint(index, command["dir"].i(), command["x"].d(), command["y"].d())){
       return "This point cannot be moved now.";
     }
+    isTrackLineOutdated = true; // the shown track is out of date until the next fit
   }
   else if(cmd=="recoFit"){
     if(!isRecoModeOn || !myRecoTool->isFitEnabled()) return "No complete segments to fit.";
     std::vector<double> segmentsXY = myRecoTool->takeSegmentsForFit();
     myEventSource->getTrackBuilder()->getSegment2DCollectionFromGUI(segmentsXY);
-    isClickedThreeProng = myRecoTool->getMode()==ManualRecoTool::Mode::ThreeProng;
-    // the clicked track fitted to the hits (vertex, directions, lengths), both modes
-    myEventSource->getTrackBuilder()->fitClickedTrackToHits();
+    isTrackBuilderManual = true; // the automatic reconstruction is replaced (made again when RECO mode is left)
+    // 3-prong: the 3-prong mode, or more than two segments clicked in the 2-prong mode (common
+    // vertex + three ends): three alphas either way
+    const size_t nSegments = myEventSource->getTrackBuilder()->getTrack3D(0).getSegments().size();
+    isClickedThreeProng = myRecoTool->getMode()==ManualRecoTool::Mode::ThreeProng || nSegments>2;
+    // the clicked track fitted to the hits (vertex, directions, lengths), both modes;
+    // 2-prong: alpha and carbon back-to-back, as in the automatic reconstruction
+    myEventSource->getTrackBuilder()->fitClickedTrackToHits(!isClickedThreeProng && isTwoProngBackToBack);
     myClickedTrack = std::make_shared<Track3D>(makeClickedTrack(myEventSource->getTrackBuilder()->getTrack3D(0),
-                                                                myRecoTool->getMode()));
-    // 3-prong: dE/dx fit of the longest segment, as in the automatic reconstruction (for the plot)
-    myProfileMatches.clear();
-    // 2-prong: dE/dx fit as in the automatic reconstruction (12C + alpha allowed)
-    if(!isClickedThreeProng) myEventSource->getTrackBuilder()->fitClickedTwoProngdEdx();
-    if(isClickedThreeProng && myEventSource->getTrackBuilder()->fitLongestSegmentdEdx()!=pid_type::UNKNOWN){
-      // the shorter alphas: shift along the long alpha's dE/dx fit -> lengths from dE/dx
-      myProfileMatches.resize(myClickedTrack->getSegments().size());
-      for(size_t iSegment=1;iSegment<myProfileMatches.size();++iSegment){
-        myProfileMatches[iSegment] =
-          myEventSource->getTrackBuilder()->matchToLongestAlpha(myClickedTrack->getSegments().at(iSegment));
-        const auto & aMatch = myProfileMatches[iSegment];
-        std::cout<<KBLU<<"Alpha "<<iSegment+1<<": "<<RST<<"length "<<myClickedTrack->getSegments().at(iSegment).getLength()
-                 <<" mm, matched to the longest alpha with delta "<<aMatch.delta<<" mm -> length from dE/dx "
-                 <<aMatch.length<<" mm (scale "<<aMatch.scale<<")"<<std::endl;
-      }
-    }
+                                                                isClickedThreeProng ? ManualRecoTool::Mode::ThreeProng
+                                                                                    : myRecoTool->getMode()));
+    fitClickedTrackdEdx();
     std::cout<<KBLU<<"Particle types ("<<ManualRecoTool::modeName(myRecoTool->getMode())<<"): "<<RST;
     for(const auto & aSegment: myClickedTrack->getSegments()) std::cout<<aSegment.getPID()<<" ";
     std::cout<<std::endl;
     mySavedTrack.reset(); // the new fit replaces the track read from the output file
     isManualTrackShown = true;
+    isTrackLineOutdated = false;
     isManualTrackUnsaved = true;
   }
   else if(cmd=="recoClearTrack"){
@@ -884,12 +925,12 @@ crow::json::wvalue WebGUIController::getStatus() const {
   status["dataSet"] = myDataSetName;
   status["nEvents"] = myEventSource ? myEventSource->numberOfEvents() : 0ul;
   status["eventId"] = myEventSource ? myEventSource->currentEventId() : 0ul;
-  if(myEventList.size()){
+  if(myEventLoop.size()){
     // position (1..N) of the event shown in the event list; 0 when another event is shown
-    bool isListed = myListPosition>=0 && myEventSource &&
-                    myEventSource->currentEventId()==myEventList[myListPosition].eventId;
-    status["eventList"]["position"] = isListed ? myListPosition+1 : 0;
-    status["eventList"]["size"] = static_cast<long>(myEventList.size());
+    bool isListed = myEventLoop.position()>=0 && myEventSource &&
+                    myEventSource->currentEventId()==myEventLoop.event(myEventLoop.position()).eventId;
+    status["eventList"]["position"] = isListed ? myEventLoop.position()+1 : 0;
+    status["eventList"]["size"] = static_cast<long>(myEventLoop.size());
   }
   status["entry"] = myEventSource ? myEventSource->currentEntryNumber() : 0ul;
 
@@ -938,8 +979,10 @@ crow::json::wvalue WebGUIController::getStatus() const {
 }
 /////////////////////////////////////////////////////////
 /////////////////////////////////////////////////////////
-crow::json::wvalue WebGUIController::getView() const {
+crow::json::wvalue WebGUIController::getView(const std::set<std::string> & knownHeatmapKeys) const {
 
+  myKnownHeatmapKeys = knownHeatmapKeys;
+  struct ClearKeys { const WebGUIController * c; ~ClearKeys(){ c->myKnownHeatmapKeys.clear(); } } aClear{this};
   wvalue view;
   view["status"] = getStatus();
   if(!myEventSource || !myEventSource->numberOfEvents()){
@@ -948,13 +991,14 @@ crow::json::wvalue WebGUIController::getView() const {
   }
   std::string displayMode = getDisplayMode();
   if(displayMode=="reco") view["panels"] = makeRecoPanels();
+  else if(displayMode=="standard") view["panels"] = makeStandardPanels();
   else if(displayMode=="devel") view["panels"] = makeDevelPanels();
   else if(displayMode=="technical") view["panels"] = makeTechnicalPanels();
   else view["panels"] = makeRawPanels();
 
-  // reconstruction printout: devel mode; track of the automatic reconstruction,
-  // or the manually fitted track in RECO mode
-  if(isDevelView()){
+  // reconstruction printout: standard display and RECO mode (OFFLINE); track of the automatic
+  // reconstruction, or the manually fitted track in RECO mode
+  if(displayMode=="standard" || (displayMode=="reco" && !isOnline())){
     const Track3D * aTrack = nullptr;
     if(!isRecoModeOn || isManualTrackShown) aTrack = &displayedTrack();
     view["recoText"] = makeRecoText(aTrack);
@@ -990,6 +1034,22 @@ crow::json::wvalue WebGUIController::makeHeatmapPanel(const TH1 & aHisto, bool z
 
   const TAxis * xAxis = aHisto.GetXaxis();
   const TAxis * yAxis = aHisto.GetYaxis();
+  // content key (FNV-1a 64 of the binning and the bin contents): the browser keeps the heatmaps it has and
+  // sends their keys; a heatmap it already has is not sent again (clicks and fits do not change it)
+  std::uint64_t hash = 1469598103934665603ULL;
+  auto mix = [&hash](const void * data, std::size_t size){
+    const unsigned char * bytes = static_cast<const unsigned char *>(data);
+    for(std::size_t i=0;i<size;++i){ hash ^= bytes[i]; hash *= 1099511628211ULL; }
+  };
+  const int nx = xAxis->GetNbins(), ny = yAxis->GetNbins();
+  const double edges[4] = {xAxis->GetXmin(), xAxis->GetXmax(), yAxis->GetXmin(), yAxis->GetXmax()};
+  mix(&nx, sizeof(nx)); mix(&ny, sizeof(ny)); mix(edges, sizeof(edges)); mix(&zeroIsEmpty, sizeof(zeroIsEmpty));
+  for(int iy=1;iy<=ny;++iy) for(int ix=1;ix<=nx;++ix){ double value = aHisto.GetBinContent(ix, iy); mix(&value, sizeof(value)); }
+  char key[17];
+  std::snprintf(key, sizeof(key), "%016llx", static_cast<unsigned long long>(hash));
+  aPanel["zKey"] = std::string(key);
+  if(myKnownHeatmapKeys.count(key)) aPanel["zSame"] = true;
+  else {
   std::vector<double> x, y;
   for(int ix=1;ix<=xAxis->GetNbins();++ix) x.push_back(xAxis->GetBinCenter(ix));
   for(int iy=1;iy<=yAxis->GetNbins();++iy) y.push_back(yAxis->GetBinCenter(iy));
@@ -1009,6 +1069,7 @@ crow::json::wvalue WebGUIController::makeHeatmapPanel(const TH1 & aHisto, bool z
     z.push_back(toValue(std::move(row)));
   }
   aPanel["z"] = std::move(z);
+  }
 
   int x1 = 1, x2 = xAxis->GetNbins(), y1 = 1, y2 = yAxis->GetNbins();
   if(isAutozoomOn && allowAutozoom){
@@ -1074,10 +1135,68 @@ void WebGUIController::addTrackProjection(PanelOverlay & ov, int strip_dir,
     const TVector3 & end = aProjection.getEnd();
     ov.lines.push_back(line({start.X(), end.X()}, {start.Y(), end.Y()},
                                  rootColor(2+iSegment), 4, "dashdot"));
-    ov.markers.push_back(markers({start.X()}, {start.Y()}, "#ffffff", "circle", 7, "#000000"));
+    ov.markers.push_back(markers({start.X()}, {start.Y()}, "#000000", "circle", 7)); // fitted vertex / start: black dot
     ov.markers.push_back(markers({end.X()}, {end.Y()}, "#000000", "circle", 7));
     ++iSegment;
   }
+}
+/////////////////////////////////////////////////////////
+/////////////////////////////////////////////////////////
+void WebGUIController::loadMLPoints(){
+
+  myMLPoints.clear();
+  const std::string fileName = myConfig.get<std::string>("display.mlPointsFile", "");
+  if(fileName.empty()) return;
+  std::ifstream aFile(fileName);
+  if(!aFile){
+    std::cerr<<KRED<<"WebGUIController: "<<RST<<"cannot read display.mlPointsFile "<<fileName<<std::endl;
+    return;
+  }
+  // one event per line: runId eventId x y z (vertex) x y z (end 1) ... [mm]; '#': comment
+  std::string aLine;
+  while(std::getline(aFile, aLine)){
+    if(aLine.empty() || aLine[0]=='#') continue;
+    std::istringstream aStream(aLine);
+    long runId, eventId;
+    if(!(aStream>>runId>>eventId)) continue;
+    std::vector<TVector3> points;
+    double x, y, z;
+    while(aStream>>x>>y>>z) points.emplace_back(x, y, z);
+    if(points.size()>=2) myMLPoints[{runId, eventId}] = points;
+  }
+  std::cout<<KBLU<<"WebGUIController: "<<RST<<"network points of "<<myMLPoints.size()
+           <<" events from "<<fileName<<std::endl;
+}
+/////////////////////////////////////////////////////////
+/////////////////////////////////////////////////////////
+void WebGUIController::addMLPointsOverlay(PanelOverlay & ov, int strip_dir) const {
+
+  if(myMLPoints.empty() || !myEventSource || !myEventSource->getCurrentEvent()) return;
+  const long runId = myEventSource->getCurrentEvent()->GetEventInfo().GetRunId();
+  const long eventId = myEventSource->currentEventId();
+  auto aItem = myMLPoints.find({runId, eventId});
+  if(aItem==myMLPoints.end()) return;
+  const auto & points = aItem->second;
+  // projection of vertex -> end on the strip direction, as for the reconstructed segments
+  std::vector<double> ex, ey;
+  double vx = 0, vy = 0;
+  for(std::size_t iEnd=1;iEnd<points.size();++iEnd){
+    TrackSegment3D aSegment;
+    aSegment.setGeometry(myEventSource->getGeometry());
+    aSegment.setStartEnd(points.front(), points.at(iEnd));
+    const TrackSegment2D & aProjection = aSegment.get2DProjection(strip_dir, 0, aSegment.getLength());
+    vx = aProjection.getStart().X();
+    vy = aProjection.getStart().Y();
+    ex.push_back(aProjection.getEnd().X());
+    ey.push_back(aProjection.getEnd().Y());
+    ov.lines.push_back(line({vx, ex.back()}, {vy, ey.back()}, "#ff00ff", 2, "dot"));
+  }
+  // magenta diamonds: open = vertex, filled = track ends (black dots: the reconstruction shown)
+  ov.markers.push_back(markers({vx}, {vy}, "#ff00ff", "diamond-open", 13)); // open symbols: outline in the marker colour
+  ov.markers.back()["lineWidth"] = 2;
+  ov.markers.back()["name"] = "network vertex";
+  ov.markers.push_back(markers(ex, ey, "#ff00ff", "diamond", 11, "#000000"));
+  ov.markers.back()["name"] = "network track ends";
 }
 /////////////////////////////////////////////////////////
 /////////////////////////////////////////////////////////
@@ -1085,10 +1204,13 @@ void WebGUIController::addManualRecoOverlay(PanelOverlay & ov, int strip_dir) co
 
   // getSegments() returns a temporary: keep it alive for the loop
   const auto segments = myRecoTool->getSegments();
+  // with the fitted track line shown (after a fit, points not changed since): the clicked
+  // lines in white, semi-transparent, so the fitted track stands out
+  const bool isFittedLineShown = isManualTrackShown && !isTrackLineOutdated;
   for(const auto & aSegment: segments.at(strip_dir)){
     if(std::isnan(aSegment.x2) || std::isnan(aSegment.y2)) continue;
     ov.lines.push_back(line({aSegment.x1, aSegment.x2}, {aSegment.y1, aSegment.y2},
-                            rootColor(aSegment.color), 3, "dash"));
+                            isFittedLineShown ? "rgba(255,255,255,0.6)" : rootColor(aSegment.color), 3, "dash"));
   }
   // clicked points (they can be dragged to correct them)
   const auto & points = myRecoTool->getPoints();
@@ -1098,8 +1220,8 @@ void WebGUIController::addManualRecoOverlay(PanelOverlay & ov, int strip_dir) co
   }
   // 3-prong mode: the vertex calculated from the track lines
   if(auto aVertex = myRecoTool->getVertex(strip_dir)){
-    // white dot, as the start of a fitted track
-    ov.markers.push_back(markers({aVertex->x}, {aVertex->y}, "#ffffff", "circle", 7, "#000000"));
+    // white square with a black frame (fitted track ends and vertex: black dots, clicked points: coloured squares)
+    ov.markers.push_back(markers({aVertex->x}, {aVertex->y}, "#ffffff", "square", 10, "#000000"));
   }
   const auto & aMarker = myRecoTool->getMarkers().at(strip_dir);
   if(aMarker) ov.markers.push_back(markers({aMarker->x}, {aMarker->y}, rootColor(2), "circle", 8));
@@ -1173,7 +1295,9 @@ std::vector<crow::json::wvalue> WebGUIController::makeRecoPanels() const {
       }
       aPanel["dragPoints"] = std::move(dragPoints);
     }
-    if(isManualTrackShown) addTrackProjection(ov, strip_dir, aTrack);
+    // the track line is dropped once clicked points were moved / added (out of date until the next fit)
+    if(isManualTrackShown && !isTrackLineOutdated) addTrackProjection(ov, strip_dir, aTrack);
+    if(!isOnline() && !myConfig.get<bool>("display.rawMode", false)) addMLPointsOverlay(ov, strip_dir);
     ov.moveTo(aPanel);
     panels.push_back(std::move(aPanel));
   }
@@ -1200,9 +1324,28 @@ std::vector<crow::json::wvalue> WebGUIController::makeRecoPanels() const {
     }
     panels.push_back(std::move(aPanel));
   }
-  // track projection on the readout plane: fitted track, or the detector outline in the devel mode
+  // track projection on the readout plane: fitted track, or the detector outline (OFFLINE)
   if(isManualTrackShown) panels.push_back(makeXYPanel(aTrack));
-  else if(isDevelView()) panels.push_back(makeXYPanel(Track3D()));
+  else if(!isOnline()) panels.push_back(makeXYPanel(Track3D()));
+  return panels;
+}
+/////////////////////////////////////////////////////////
+/////////////////////////////////////////////////////////
+std::vector<crow::json::wvalue> WebGUIController::makeStandardPanels() const {
+
+  std::vector<wvalue> panels;
+  auto aTrackBuilder = myEventSource->getTrackBuilder();
+  const Track3D & aTrack = displayedTrack();
+  for(int strip_dir=projection_type::DIR_U;strip_dir<=projection_type::DIR_W;++strip_dir){
+    wvalue aPanel = makeHeatmapPanel(aTrackBuilder->getRecHits2D(strip_dir), true, true);
+    PanelOverlay ov;
+    addTrackProjection(ov, strip_dir, aTrack);
+    addMLPointsOverlay(ov, strip_dir);
+    ov.moveTo(aPanel);
+    panels.push_back(std::move(aPanel));
+  }
+  panels.push_back(makeChargeProfilePanel(aTrack));
+  panels.push_back(makeXYPanel(aTrack));
   return panels;
 }
 /////////////////////////////////////////////////////////
@@ -1216,11 +1359,87 @@ std::vector<crow::json::wvalue> WebGUIController::makeDevelPanels() const {
     wvalue aPanel = makeHeatmapPanel(aTrackBuilder->getRecHits2D(strip_dir), true, true);
     PanelOverlay ov;
     addTrackProjection(ov, strip_dir, aTrack);
+    addMLPointsOverlay(ov, strip_dir);
     ov.moveTo(aPanel);
     panels.push_back(std::move(aPanel));
   }
   panels.push_back(makeChargeProfilePanel(aTrack));
-  panels.push_back(makeXYPanel(aTrack));
+  // instead of the readout plane and the printout: the width along each segment
+  for(auto & aPanel: makeWidthPanels(aTrack)) panels.push_back(std::move(aPanel));
+  return panels;
+}
+/////////////////////////////////////////////////////////
+/////////////////////////////////////////////////////////
+std::vector<crow::json::wvalue> WebGUIController::makeWidthPanels(const Track3D & aTrack) const {
+
+  // as ThreeProngBuilder::build: width profile of each segment per projection, reference width
+  // (baseline) per projection the smallest median width of the segments, growth threshold
+  // max(growthFactor x baseline, baseline + minGrowth), bins with two peaks across the track (dips)
+  std::vector<wvalue> panels;
+  const ThreeProngBuilder & aBuilder = myEventSource->getTrackBuilder()->getThreeProngBuilder();
+  const ThreeProngBuilder::Settings & aSettings = aBuilder.getSettings();
+  const auto & segments = aTrack.getSegments();
+  std::vector<std::vector<ThreeProngBuilder::WidthProfile>> profiles;
+  std::array<double,3> baseline = {-1, -1, -1};
+  for(const auto & aSegment: segments){
+    profiles.emplace_back();
+    for(int iDir=projection_type::DIR_U;iDir<=projection_type::DIR_W;++iDir){
+      profiles.back().push_back(aBuilder.getWidthProfile(aSegment, iDir));
+      const double median = profiles.back().back().median(aSegment.getLength());
+      if(median>0 && (baseline[iDir]<0 || median<baseline[iDir])) baseline[iDir] = median;
+    }
+  }
+  const std::string names[3] = {"U", "V", "W"};
+  for(size_t iSegment=0;iSegment<segments.size();++iSegment){
+    const auto & aSegment = segments[iSegment];
+    wvalue aPanel;
+    aPanel["kind"] = "plot";
+    std::ostringstream title;
+    title<<"Width along segment "<<iSegment+1<<" ("<<enumDict::GetPidName(aSegment.getPID())<<", "
+         <<format("%.1f", aSegment.getLength())<<" mm)";
+    aPanel["xTitle"] = "distance from the vertex [mm]";
+    aPanel["yTitle"] = "RMS hit distance across the track [mm]";
+    PanelOverlay ov;
+    bool anyBin = false;
+    for(int iDir=projection_type::DIR_U;iDir<=projection_type::DIR_W;++iDir){
+      const auto & aProfile = profiles[iSegment][iDir];
+      const std::string color = rootColor(2+iDir);
+      std::vector<double> x, y, xDip, yDip;
+      for(size_t iBin=0;iBin<aProfile.width.size();++iBin){
+        if(!aProfile.valid[iBin]) continue;
+        x.push_back((iBin+0.5)*aProfile.binWidth);
+        y.push_back(aProfile.width[iBin]);
+        if(aProfile.dip[iBin]){ xDip.push_back(x.back()); yDip.push_back(y.back()); }
+      }
+      if(x.empty()) continue;
+      anyBin = true;
+      ov.series.push_back(line(x, y, color, 2, "solid", names[iDir]));
+      if(xDip.size()) ov.markers.push_back(markers(xDip, yDip, color, "triangle-down", 9)); // two peaks across
+      if(baseline[iDir]>0){
+        const double threshold = std::max(aSettings.growthFactor*baseline[iDir], baseline[iDir]+aSettings.minGrowth);
+        ov.lines.push_back(line({0.0, x.back()}, {threshold, threshold}, color, 1, "dash"));
+        const int growthBin = aBuilder.findGrowthBin(aProfile, baseline[iDir]);
+        if(growthBin>=0) ov.markers.push_back(markers({(growthBin+0.5)*aProfile.binWidth}, {aProfile.width[growthBin]},
+                                                      color, "x", 12, "#000000"));
+      }
+    }
+    // end of the segment
+    wvalue anEnd;
+    anEnd["x"] = aSegment.getLength();
+    anEnd["color"] = rootColor(1);
+    anEnd["width"] = 1;
+    ov.vlines.push_back(std::move(anEnd));
+    if(!anyBin) title<<": no rec hits";
+    aPanel["title"] = title.str();
+    ov.moveTo(aPanel);
+    panels.push_back(std::move(aPanel));
+  }
+  if(panels.empty()){
+    wvalue aPanel;
+    aPanel["kind"] = "plot";
+    aPanel["title"] = "Width along the track: no track";
+    panels.push_back(std::move(aPanel));
+  }
   return panels;
 }
 /////////////////////////////////////////////////////////
@@ -1256,12 +1475,24 @@ crow::json::wvalue WebGUIController::makeXYPanel(const Track3D & aTrack) const {
     const TVector3 & start = aSegment.getStart();
     const TVector3 & end = aSegment.getEnd();
     ov.series.push_back(line({start.X(), end.X()}, {start.Y(), end.Y()}, rootColor(2+iSegment), 3));
-    ov.markers.push_back(markers({start.X()}, {start.Y()}, "#ffffff", "circle", 7, "#000000"));
+    ov.markers.push_back(markers({start.X()}, {start.Y()}, "#000000", "circle", 7)); // fitted vertex / start: black dot
     ov.markers.push_back(markers({end.X()}, {end.Y()}, "#000000", "circle", 7));
     ++iSegment;
   }
   ov.moveTo(aPanel);
   return aPanel;
+}
+/////////////////////////////////////////////////////////
+/////////////////////////////////////////////////////////
+bool WebGUIController::isAutomaticThreeProng(const Track3D & aTrack) const {
+
+  // the automatic reconstruction of the current event with three alpha segments
+  if(!myEventSource || &aTrack!=&myEventSource->getTrackBuilder()->getTrack3D(0)) return false;
+  if(aTrack.getSegments().size()!=3) return false;
+  for(const auto & aSegment: aTrack.getSegments()){
+    if(aSegment.getPID()!=pid_type::ALPHA) return false;
+  }
+  return true;
 }
 /////////////////////////////////////////////////////////
 /////////////////////////////////////////////////////////
@@ -1280,8 +1511,12 @@ crow::json::wvalue WebGUIController::makeChargeProfilePanel(const Track3D & aTra
   // otherwise (track read from the output file, failed fit): the first segment profile
   const TH1F & hdEdx = myEventSource->getTrackBuilder()->getdEdxHisto();
   const bool isClickedTrack = myClickedTrack && &aTrack==myClickedTrack.get();
-  const bool isClicked3Prong = isClickedThreeProng && isClickedTrack;
-  const bool isClickedWithFit = isClickedTrack && hdEdx.GetEntries()>0;
+  // automatic three-prong track (reconstruction.threeProngFit): shown as a clicked 3-prong one
+  const bool isAuto3Prong = isAutomaticThreeProng(aTrack);
+  const bool isClicked3Prong = (isClickedThreeProng && isClickedTrack) || isAuto3Prong;
+  const bool isClickedWithFit = (isClickedTrack || isAuto3Prong) && hdEdx.GetEntries()>0;
+  const std::vector<TrackBuilder::ProfileMatch> & profileMatches =
+    isAuto3Prong ? myEventSource->getTrackBuilder()->getThreeProngMatches() : myProfileMatches;
   bool isUnknownPID = !isClickedWithFit &&
                       (aTrack.getSegments().front().getPID()==pid_type::UNKNOWN ||
                        &aTrack!=&myEventSource->getTrackBuilder()->getTrack3D(0) || hdEdx.GetEntries()==0);
@@ -1314,8 +1549,8 @@ crow::json::wvalue WebGUIController::makeChargeProfilePanel(const Track3D & aTra
       TH1F hSegment = aBuilder.getSegmentProfile(aTrack.getSegments().at(iSegment));
       if(hSegment.GetMaximum()>0) hSegment.Scale(1.0/hSegment.GetMaximum());
       // shifted by its delta onto the fit of the longest alpha (when matched)
-      const bool isMatched = isClickedWithFit && iSegment<myProfileMatches.size() && myProfileMatches[iSegment].valid;
-      const double delta = isMatched ? myProfileMatches[iSegment].delta : 0.0;
+      const bool isMatched = isClickedWithFit && iSegment<profileMatches.size() && profileMatches[iSegment].valid;
+      const double delta = isMatched ? profileMatches[iSegment].delta : 0.0;
       std::vector<double> sx, sy;
       for(int iBin=1;iBin<=hSegment.GetNbinsX();++iBin){
         if(isMatched && hSegment.GetBinCenter(iBin)<0) continue; // before its vertex: the other tracks
@@ -1337,12 +1572,15 @@ crow::json::wvalue WebGUIController::makeChargeProfilePanel(const Track3D & aTra
   }
 
   TF1 dEdx = myEventSource->getTrackBuilder()->getdEdx();
-  if(dEdx.GetNpar() && !mySavedTrack){ // the fitted model belongs to the TrackBuilder track
+  // the model belongs to the track the dE/dx fit was made for: the automatic reconstruction or the
+  // clicked track (also when read back from the output file)
+  if(dEdx.GetNpar() && (&aTrack==&myEventSource->getTrackBuilder()->getTrack3D(0) || isClickedWithFit)){
     double carbonScale = dEdx.GetParameter("carbonScale");
     auto curve = [&dEdx](){
       std::vector<double> cx, cy;
       double xMin = dEdx.GetXmin(), xMax = dEdx.GetXmax();
-      int nPoints = std::max(100, std::min(4000, int((xMax-xMin)*10)));
+      // smooth model curve: 0.5 mm steps, at most 600 points (was 0.1 mm / 4000: ~200 kB of JSON per view)
+      int nPoints = std::max(100, std::min(600, int((xMax-xMin)*2)));
       for(int i=0;i<=nPoints;++i){
         double xx = xMin + (xMax-xMin)*i/nPoints;
         cx.push_back(xx);
@@ -1424,9 +1662,11 @@ std::string WebGUIController::makeRecoText(const Track3D * aTrack) const {
       out<<std::endl;
     }
     // 3-prong: lengths of the shorter alphas from dE/dx (matched to the longest one)
-    if(isClickedThreeProng && aTrack==myClickedTrack.get()){
-      for(size_t iSegment=1;iSegment<myProfileMatches.size() && iSegment<aTrack->getSegments().size();++iSegment){
-        const auto & aMatch = myProfileMatches[iSegment];
+    const bool isAuto3Prong = isAutomaticThreeProng(*aTrack);
+    if((isClickedThreeProng && aTrack==myClickedTrack.get()) || isAuto3Prong){
+      const auto & profileMatches = isAuto3Prong ? myEventSource->getTrackBuilder()->getThreeProngMatches() : myProfileMatches;
+      for(size_t iSegment=1;iSegment<profileMatches.size() && iSegment<aTrack->getSegments().size();++iSegment){
+        const auto & aMatch = profileMatches[iSegment];
         if(!aMatch.valid) continue;
         out<<KBLU<<"Alpha "<<iSegment+1<<" length [mm]: "<<RST<<format("%.1f", aTrack->getSegments().at(iSegment).getLength())
            <<KBLU<<", from dE/dx: "<<RST<<format("%.1f", aMatch.length)
@@ -1485,7 +1725,7 @@ crow::json::wvalue WebGUIController::listDataSets() const {
       item["energy"] = aDataSet.get<std::string>("beamParameters.energy", "");
       const std::string listFile = relativeTo(aDataSet.get<std::string>("input.eventList", ""));
       isRun = listFile.empty();
-      if(!isRun) item["events"] = static_cast<long>(readEventList(listFile).size());
+      if(!isRun) item["events"] = static_cast<long>(readNavigableEventList(listFile).size());
       else {
         item["group"] = aDataSet.get<std::string>("run.campaign", baseDir.filename().string());
         item["runType"] = aDataSet.get<std::string>("run.run_type", "");
@@ -1509,7 +1749,7 @@ crow::json::wvalue WebGUIController::listDataSets() const {
   // other GRAW runs in web.grawDataDirs (default: the directory of the event list or the one
   // above the input files)
   std::vector<std::string> dataDirs = split(myConfig.get<std::string>("web.grawDataDirs", ""));
-  if(dataDirs.empty() && myEventListDataDir.size()) dataDirs.push_back(myEventListDataDir);
+  if(dataDirs.empty() && myEventLoop.dataDir().size()) dataDirs.push_back(myEventLoop.dataDir());
   if(dataDirs.empty() && myEventSource){
     fs::path current = myEventSource->getCurrentPath();
     current = current.string().substr(0, current.string().find(','));

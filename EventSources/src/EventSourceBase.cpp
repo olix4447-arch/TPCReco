@@ -43,6 +43,7 @@ void EventSourceBase::loadGeometry(const std::string & fileName){
 void EventSourceBase::setTrackBuilder(std::shared_ptr<TrackBuilder> aTkBuilderPtr){
 
   myTkBuilderPtr = aTkBuilderPtr;
+  if(!myTkBuilderPtr) return; // no reconstruction (e.g. tracks read from a file)
   myTkBuilderPtr->setGeometry(myGeometryPtr);
   myTkBuilderPtr->setEvent(myCurrentEvent);
 } 
@@ -148,7 +149,8 @@ void EventSourceBase::fillEventTPC(){
 /////////////////////////////////////////////////////////
 void EventSourceBase::reconstructIfNeeded() const {
 
-  // event sources made without the EventSourceFactory (raw-data analysis programs) have no track builder
+  // no track builder: event sources made without the EventSourceFactory, reconstruction.enabled=false,
+  // tracks read from a file (tpcGRAW2ROOT --input.recoEventFile)
   if(!myTkBuilderPtr || recoEventUpdated) return;
   myTkBuilderPtr->reconstruct();
   recoEventUpdated = true;

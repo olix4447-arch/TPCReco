@@ -10,6 +10,7 @@ add_subdirectory(EventFileExporter)
 add_subdirectory(TPCDigitizerRandom)
 add_subdirectory(TPCDigitizerSRC)
 add_subdirectory(TPCNoiseSimulator)
+add_subdirectory(TPCNoiseGenerator)
 add_subdirectory(Track3DBuilder)
 add_subdirectory(TrackTruncator)
 add_subdirectory(TriggerSimulator)
@@ -58,7 +59,9 @@ endif()
 # Download the Geant STL model    
 set(GEANT_MODEL_URL "https://mycloud.fuw.edu.pl/index.php/s/znyZHrbPxrmR9Je/download")
 check_internet_connectivity(${GEANT_MODEL_URL} HAVE_INTERNET)
-if(HAVE_INTERNET)
+if(EXISTS "${CMAKE_CURRENT_BINARY_DIR}/Geant_STL_model")
+      message(STATUS "Using existing local Geant_STL_model in ${CMAKE_CURRENT_BINARY_DIR}/Geant_STL_model")
+elseif(HAVE_INTERNET)
       include(ExternalProject)
       ExternalProject_Add(
         geant_model
@@ -70,7 +73,7 @@ if(HAVE_INTERNET)
         INSTALL_COMMAND ""
         CONFIGURE_COMMAND "")
 else()
-      message(WARNING "No internet access detected. Skipping download of Geant STL model. Setting BUILD_GEANT_MODULE to OFF")
+      message(WARNING "No internet access detected and no local Geant_STL_model found. Setting BUILD_GEANT_MODULE to OFF")
       set(BUILD_GEANT_MODULE OFF)
 endif()
 
@@ -91,6 +94,7 @@ set(module_sources
     ${tpc_digitizer_random_sources}
     ${tpc_digitizer_src_sources}
     ${tpc_noise_simulator_sources}
+    ${tpc_noise_generator_sources}
     ${build_track3d_sources}
     ${track_truncator_sources}
     ${trigger_simulator_sources}
@@ -99,8 +103,12 @@ set(module_sources
 reco_add_library(${MODULE_NAME} EXTRA_SOURCES ${module_sources})
 
 if(BUILD_GEANT_MODULE)
-  add_dependencies(${MODULE_NAME} geant_model)
-  add_dependencies(${MODULE_NAME} strip_response_model)
+  if(TARGET geant_model)
+    add_dependencies(${MODULE_NAME} geant_model)
+  endif()
+  if(TARGET strip_response_model)
+    add_dependencies(${MODULE_NAME} strip_response_model)
+  endif()
 endif()
 
 target_link_libraries(

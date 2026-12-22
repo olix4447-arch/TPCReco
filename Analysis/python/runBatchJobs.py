@@ -3,11 +3,11 @@
 """Batch processing of HIgS 2022 data and Monte Carlo with tpcReco / makeMCTrackTree.
 
 Runs are data sets, one JSON file per run (made by makeRunList.py):
-  HIgS_2022_runs/     data runs (makeRunList.py): beam energy, TPC working point,
-                      geometry file and data location of each run
-  HIgS_2022_MC_runs/  MC setups (makeRunList.py --mc, run_type "MC"): the same
-                      sections, plus n_events, n_jobs and a "controller" section
-                      merged onto the MC controller template (input.controllerConfigPath)
+  resources/HIgS_2022_runs/  data runs (makeRunList.py): beam energy, TPC working point,
+                             geometry file and data location of each run
+  python/HIgS_2022_MC_runs/  MC setups (makeRunList.py --mc, run_type "MC"): the same
+                             sections, plus n_events, n_jobs and a "controller" section
+                             merged onto the MC controller template (input.controllerConfigPath)
 
 Data: one tpcReco job per chunk (4 AsAd GRAW files). Outputs are collected
 in resources/HIgS_2022/<E>MeV/ (see finalizeData).
@@ -26,6 +26,16 @@ import os
 import re
 import json
 import glob
+
+
+def resourcesDir():
+    """resources/ with the run data sets: of the installation (<install>/python/../resources)
+    or of the source tree (Analysis/python/../../resources)."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    for path in (os.path.join(here, "..", "resources"), os.path.join(here, "..", "..", "resources")):
+        if os.path.isdir(path):
+            return os.path.normpath(path)
+    return os.path.normpath(os.path.join(here, "..", "..", "resources"))
 import time
 import shutil
 from fileLoop import *
@@ -192,15 +202,15 @@ def waitForSlot():
 # Data sets: data runs from the HIgS 2022 logbooks (makeRunList.py) and MC setups
 # (makeRunList.py --mc; can be edited by hand, e.g. n_events or the controller section).
 pythonDir = os.path.dirname(os.path.abspath(__file__))
-runListFile = os.path.join(pythonDir, "HIgS_2022_runs")
+runListFile = os.path.join(resourcesDir(), "HIgS_2022_runs")
 mcRunListFile = os.path.join(pythonDir, "HIgS_2022_MC_runs")
 
 ################################################
 # Data location: GRAW files of a run are in <dataPathPrefix>/<dataDirName>/<day directory>,
-# e.g. .../data/HIgs_2022/20220822_extTrg_CO2_130mbar. The day directory is taken from
+# e.g. .../data/HIgS_2022/20220822_extTrg_CO2_130mbar. The day directory is taken from
 # the run list (data_dir); its location in the run list is ignored.
 dataPathPrefix = "/scratch_hdd/akalinow/ELITPC/data"
-dataDirName = "HIgs_2022"
+dataDirName = "HIgS_2022"
 
 def localDataDir(run):
     """data_dir of a run moved under dataPathPrefix/dataDirName ("" if the run has no data)."""
@@ -297,7 +307,8 @@ for run, jobId, fileCSV in runChunks(runList, maxChunksPerRun, maxChunks):
     analyzeSingleBatch(jobId, fileCSV, run["geometry_file"], "../../bin/tpcReco",
                        pressure=run["pressure_mbar"],
                        samplingRate=run["sampling_MHz"],
-                       beamEnergy=run["beam_energy_MeV"])
+                       beamEnergy=run["beam_energy_MeV"],
+                       gainMapFile=run.get("gain_map_file"))   # per-campaign gain map from the run list
 
 # longest jobs (highest pressure) first
 for dataSet in sorted(mcDataSets, key=lambda d: -float(d["run"]["pressure_mbar"])):

@@ -9,16 +9,18 @@ the logged TPC working point (pressure, drift voltage, sampling rate), and
 locates the GRAW files of each run in the data directories.
 
 Writes one JSON file per run (<run_id>.json, ':' replaced by '-') to the output
-directory. Each file is a tpcWebGUI data set (Open dialog, web.dataSetDirs) and
+directory (default: resources/HIgS_<campaign>_runs/). Each file is a tpcWebGUI data set (Open dialog, web.dataSetDirs) and
 the run list of the batch scripts (tpc_utils.readRunList):
   name, description  - shown in the tpcWebGUI Open dialog
   run                - logbook metadata (run_id, campaign, run_type, quality,
                        beam_energy_MeV, pressure_mbar, sampling_MHz, drift_V, ...,
                        data_dir, n_chunks_found)
   input              - dataFile (GRAW files of the first chunk, one per AsAd;
-                       empty without data on disk), geometryFile
+                       empty without data on disk), geometryFile, gainMapFile (relative gain map g(X_DET)
+                       of the setup, see GAIN_MAP_FILES; a resources file, omitted if the setup has none)
   conditions         - pressure, samplingRate (and temperature, if logged)
-  beamParameters     - energy
+  beamParameters     - energy, momentumBalanceX/Y/Z (expected sum of the momenta of the reaction
+                       products [MeV/c] for the three-prong fit; 0, to be set per run if needed)
 
 With --mc, writes instead one MC data set per setup (beam energy, pressure, drift voltage)
 of the good Physics runs, to HIgS_<campaign>_MC_runs/ (runBatchJobs.py, run_type "MC"):
@@ -26,7 +28,11 @@ of the good Physics runs, to HIgS_<campaign>_MC_runs/ (runBatchJobs.py, run_type
   input              - geometryFile, controllerConfigPath (MC controller template in config/)
   conditions, beamParameters - as for the data
   controller         - settings merged onto the controller template (see MC_DEFAULTS): gamma energy,
-                       gas pressure, strip response sigmas. Machine dependent paths (geometry,
+                       gas pressure, strip response sigmas, and the measured strip time response
+                       (TPCDigitizerSRC peakingTime, timeTailFraction, timeTailTau, subtractResponseDelay;
+                       TriggerSimulator TriggerThreshold) from the "timeResponse"
+                       block of the data runs of the same working point (setTimeResponse.py); without it
+                       the defaults of the template (232 ns, no tail). Machine dependent paths (geometry,
                        strip response files) are set by runBatchJobs.py.
 Existing MC files of the same setups are overwritten, other files in the directory are kept.
 
@@ -47,6 +53,16 @@ import zipfile
 sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../Utilities/python"))
 from tpc_utils import getRunChunks
 
+
+def resourcesDir():
+    """resources/ with the run data sets: of the installation (<install>/python/../resources)
+    or of the source tree (Analysis/python/../../resources)."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    for path in (os.path.join(here, "..", "resources"), os.path.join(here, "..", "..", "resources")):
+        if os.path.isdir(path):
+            return os.path.normpath(path)
+    return os.path.normpath(os.path.join(here, "..", "..", "resources"))
+
 ################################################################
 ################################################################
 # (pressure [mbar], drift voltage [V], sampling rate [MHz]) -> geometry file in resources/
@@ -61,11 +77,21 @@ GEOMETRY_FILES = {
     (110, 1470, 25.0): "geometry_ELITPC_110mbar_1470Vdrift_25MHz.dat",  # HIgS 2026 online snapshot
 }
 
+# (campaign, pressure [mbar]) -> relative gain map g(X_DET) in resources/ (input.gainMapFile of the data runs; run
+# metadata gain_map_file). One map per setup, as the rows of gainTable_HIgS2022.dat: the maps of different setups differ
+# (2-fold cross-validation, WarsawTPC_Claude/code/gain_x_map_setups.py, Dec 2026). Setups without a map: no correction.
+GAIN_MAP_FILES = {
+    ("HIgS_April_2022", 130): "gainMap_HIgS2022_Apr130_xDET.dat",
+    ("HIgS_April_2022", 190): "gainMap_HIgS2022_Apr190_xDET.dat",
+    ("HIgS_April_2022", 250): "gainMap_HIgS2022_Apr250_xDET.dat",
+    ("HIgS_August_2022", 130): "gainMap_HIgS2022_Aug130_xDET.dat",
+}
+
 # defaults per campaign: logbook (2022: directory with both spreadsheets), data directories
 # (globs; local disk first, NFS copy second), output directory
 CAMPAIGNS = {
     "2022": dict(logbook="/scratch_hdd/akalinow/ELITPC/logbook",
-                 dataDirs=["/scratch_hdd/akalinow/ELITPC/data/HIgs_2022/2022*_extTrg_*",
+                 dataDirs=["/scratch_hdd/akalinow/ELITPC/data/HIgS_2022/2022*_extTrg_*",
                            "/scratch_cmsse/akalinow/ELITPC/data/HIgS_2022/2022*_extTrg_*/*MeV/GRAW"],
                  output="HIgS_2022_runs"),
     "2026": dict(logbook="/scratch_hdd/akalinow/ELITPC/data/HIgS_2026/HIgS_August_2026_exp_notes.xlsx",
@@ -87,7 +113,7 @@ MC_DEFAULTS = dict(
 
 COLUMNS = ["run_id", "campaign", "run_type", "quality", "beam_energy_MeV",
            "pressure_mbar", "sampling_MHz", "drift_V", "drift_preset",
-           "trigger_delay_10ns", "geometry_file", "n_chunks_logbook",
+           "trigger_delay_10ns", "geometry_file", "gain_map_file", "n_chunks_logbook",
            "n_chunks_found", "data_dir", "comment",
            "temperature_C", "n_streams"]  # n_streams: GRAW files per chunk found (4: one per AsAd, 1: one for all)
 ################################################################
@@ -269,6 +295,8 @@ def toDataSet(run):
         "conditions": {},
         "beamParameters": {},
     }
+    if run.get("gain_map_file"):
+        dataSet["input"]["gainMapFile"] = run["gain_map_file"]
     if run["pressure_mbar"]:
         dataSet["conditions"]["pressure"] = run["pressure_mbar"]
     if run["sampling_MHz"]:
@@ -277,6 +305,8 @@ def toDataSet(run):
         dataSet["conditions"]["temperature"] = round(run["temperature_C"] + 273.15, 2)
     if energy is not None:
         dataSet["beamParameters"]["energy"] = energy
+    for axis in "XYZ":
+        dataSet["beamParameters"]["momentumBalance" + axis] = 0.0
     return dataSet
 ################################################################
 ################################################################
@@ -284,8 +314,29 @@ def mcSetupName(energy, pressure, driftV):
     return "{:g}MeV_{:g}mbar_{:g}V".format(energy, pressure, driftV)
 ################################################################
 ################################################################
-def toMCDataSet(run, campaign):
-    """MC data set for the setup of a (good Physics) run; None if no strip response sigmaZ for the pressure."""
+def timeResponses(runsDir):
+    """geometry file -> "timeResponse" block of the data runs in runsDir (setTimeResponse.py); one per working point"""
+    out = {}
+    for fileName in sorted(glob.glob(os.path.join(runsDir, "*.json"))):
+        try:
+            with open(fileName) as f:
+                dataSet = json.load(f)
+        except (OSError, ValueError):
+            continue
+        block = dataSet.get("timeResponse")
+        geometry = dataSet.get("run", {}).get("geometry_file")
+        if block and geometry:
+            if geometry in out and out[geometry]["TPCDigitizerSRC"] != block["TPCDigitizerSRC"]:
+                print("WARNING: different timeResponse blocks for {} ({} and {}), using the first".format(
+                    geometry, out[geometry]["measuredRun"], block["measuredRun"]))
+                continue
+            out.setdefault(geometry, block)
+    return out
+################################################################
+################################################################
+def toMCDataSet(run, campaign, timeResponse=None):
+    """MC data set for the setup of a (good Physics) run; None if no strip response sigmaZ for the pressure.
+    timeResponse: "timeResponse" block of the data runs of the working point (or None)."""
     d = MC_DEFAULTS
     energy, pressure, driftV = run["beam_energy_MeV"], run["pressure_mbar"], run["drift_V"]
     sigmaZ = d["sigmaZByPressure"].get(int(round(pressure)))
@@ -307,19 +358,24 @@ def toMCDataSet(run, campaign):
                   "controllerConfigPath": d["controllerTemplate"],
                   "fromGenerator": True},
         "conditions": {"pressure": pressure, "samplingRate": run["sampling_MHz"]},
-        "beamParameters": {"energy": energy},
+        "beamParameters": {"energy": energy, "momentumBalanceX": 0.0, "momentumBalanceY": 0.0, "momentumBalanceZ": 0.0},
         "controller": {"ModuleConfiguration": {
             "Generator": {"EventGenerator": {"Beam": {"GammaEnergy": {
                 "distribution": "EProviderGaus",
                 "parameters": {"meanE": energy, "sigmaE": sigmaE}}}}},
             "GeantSim": {"gas_mixture": {"co2": pressure/1000.0}},           # [bar]
             "ToyIonizationSimulator": {"Pressure": pressure/1000.0},        # [bar]
-            "TPCDigitizerSRC": {"sigmaXY": d["sigmaXY"], "sigmaZ": sigmaZ}}},
+            "TPCDigitizerSRC": dict({"sigmaXY": d["sigmaXY"], "sigmaZ": sigmaZ},
+                                    **(timeResponse["TPCDigitizerSRC"] if timeResponse else {})),
+            **({"TriggerSimulator": timeResponse["TriggerSimulator"]} if timeResponse and "TriggerSimulator" in timeResponse else {})}},
+        **({"timeResponse": {k: timeResponse[k] for k in ("measuredRun", "reference", "date")}} if timeResponse else {}),
     }
 ################################################################
 ################################################################
-def writeMCDataSets(runs, campaign, output):
-    """One MC data set per (energy, pressure, drift voltage) of the good Physics runs."""
+def writeMCDataSets(runs, campaign, output, runsDir):
+    """One MC data set per (energy, pressure, drift voltage) of the good Physics runs.
+    runsDir: data run files with the "timeResponse" blocks."""
+    measured = timeResponses(runsDir)
     setups = {}
     for run in runs:
         if run["run_type"] != "Physics" or run["quality"] != "good" or not run["geometry_file"]:
@@ -328,7 +384,7 @@ def writeMCDataSets(runs, campaign, output):
     os.makedirs(output, exist_ok=True)
     nWritten = 0
     for key in sorted(setups):
-        dataSet = toMCDataSet(setups[key], campaign)
+        dataSet = toMCDataSet(setups[key], campaign, measured.get(setups[key]["geometry_file"]))
         if dataSet is None:
             print("WARNING: no strip response sigmaZ for {:g} mbar, no MC for setup {}".format(
                 key[1], mcSetupName(*key)))
@@ -351,7 +407,9 @@ def main():
     defaults = CAMPAIGNS[args.campaign]
     logbook = args.logbook or defaults["logbook"]
     outputName = "HIgS_{}_MC_runs".format(args.campaign) if args.mc else defaults["output"]
-    args.output = args.output or os.path.join(os.path.dirname(os.path.abspath(__file__)), outputName)
+    # data runs: resources/HIgS_<campaign>_runs/; MC setups: HIgS_<campaign>_MC_runs/ next to this script
+    outputDir = os.path.dirname(os.path.abspath(__file__)) if args.mc else resourcesDir()
+    args.output = args.output or os.path.join(outputDir, outputName)
     dataDirs = args.dataDir or defaults["dataDirs"]
 
     if args.campaign == "2022":
@@ -371,6 +429,7 @@ def main():
         # working point: pressure to 10 mbar (logged e.g. 109.5 or 110.9 at 110 mbar), drift voltage, sampling rate
         key = (int(round((run["pressure_mbar"] or 0)/10.0))*10, int(run["drift_V"] or 0), run["sampling_MHz"])
         run["geometry_file"] = GEOMETRY_FILES.get(key, "")
+        run["gain_map_file"] = GAIN_MAP_FILES.get((run["campaign"], key[0]), "")
         if not run["geometry_file"]:
             problems.append(run["run_id"] + ": no geometry file for (p, Udrift, f) = " + str(key))
         if args.mc:
@@ -381,16 +440,31 @@ def main():
                 run["run_id"], run["n_chunks_logbook"], run["n_chunks_found"]))
 
     if args.mc:
-        writeMCDataSets(runs, args.campaign, args.output)
+        writeMCDataSets(runs, args.campaign, args.output,
+                        os.path.join(resourcesDir(), defaults["output"]))
         return
 
     os.makedirs(args.output, exist_ok=True)
+    # results of tpcNoiseEstimator (the "noise" block) and of setTimeResponse.py ("timeResponse") are kept when the
+    # files are rewritten
+    KEPT_BLOCKS = ("noise", "timeResponse")
+    kept = {}
     for oldFile in glob.glob(os.path.join(args.output, "*.json")):  # runs removed from the logbook
+        try:
+            with open(oldFile) as f:
+                old = json.load(f)
+            blocks = {k: old[k] for k in KEPT_BLOCKS if k in old}
+            if blocks:
+                kept[os.path.basename(oldFile)] = blocks
+        except (OSError, ValueError):
+            pass
         os.remove(oldFile)
     for run in runs:
         fileName = os.path.join(args.output, run["run_id"].replace(":", "-") + ".json")
+        dataSet = toDataSet(run)
+        dataSet.update(kept.get(os.path.basename(fileName), {}))
         with open(fileName, "w") as f:
-            json.dump(toDataSet(run), f, indent=2)
+            json.dump(dataSet, f, indent=2)
             f.write("\n")
 
     nPhysics = sum(r["run_type"] == "Physics" for r in runs)

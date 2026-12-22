@@ -30,6 +30,7 @@ add_executable(recoEnergyScaleFitter bin/recoEnergyScaleFitter.cpp)
 add_executable(rawPedestalAnalysis bin/rawPedestalAnalysis.cpp)
 # shuAnalysis, version 1: minimal port of the stand-alone shuAnalysis program (see bin/shuAnalysis.cpp)
 add_executable(shuAnalysis bin/shuAnalysis.cpp)
+add_executable(tpcNoiseEstimator bin/tpcNoiseEstimator.cpp)
 
 target_link_libraries(
   ${MODULE_NAME} PUBLIC Utilities DataFormats Reconstruction EventSources GrawToROOT ${ROOT_LIBRARIES}
@@ -54,7 +55,9 @@ target_link_libraries(recoEventsDiff PRIVATE ${MODULE_NAME}
 target_link_libraries(recoEnergyScaleFitter PRIVATE ${MODULE_NAME}
 					            Boost::program_options)
 target_link_libraries(rawPedestalAnalysis PRIVATE ${MODULE_NAME}
-						    Boost::program_options)						  
+						    Boost::program_options)
+target_link_libraries(tpcNoiseEstimator PRIVATE ${MODULE_NAME}
+                                            Boost::program_options)
 target_link_libraries(shuAnalysis PRIVATE ${MODULE_NAME}
                                   Boost::program_options)
 reco_install_targets(
@@ -71,7 +74,7 @@ install(PROGRAMS $<1:${CMAKE_CURRENT_SOURCE_DIR}/python/> DESTINATION python)
 install(DIRECTORY examples DESTINATION ${CMAKE_INSTALL_PREFIX})
 install(DIRECTORY config DESTINATION ${CMAKE_INSTALL_PREFIX})
 
-reco_install_targets(rawSignalAnalysis rawTrackDiffusionAnalysis rawPedestalAnalysis shuAnalysis)
+reco_install_targets(rawSignalAnalysis rawTrackDiffusionAnalysis rawPedestalAnalysis shuAnalysis tpcNoiseEstimator)
 
 
 reco_add_test_subdirectory(test)

@@ -69,10 +69,13 @@ TrackBuilder::TrackBuilder(boost::property_tree::ptree& myConfig) {
                                    myConfig.get<double>("reconstruction.dEdxCarbonRangeMargin", 0.1));
 
   myMLTrackBuilder = std::make_shared<TensorflowModel>(myConfig);
+  useMLSeed = myConfig.get<bool>("reconstruction.mlSeed", true);
+  useMLConstraint = myConfig.get<bool>("reconstruction.mlVertexConstraint", true);
 
   // charge gain per setup: track charge -> MeV, and R = Q/(G_raw E_dep) in the dE/dx fit
   dEdxOrientationByR = myConfig.get<bool>("reconstruction.dEdxOrientationByR", false);
   dEdxOrientationVertexWindow = myConfig.get<double>("reconstruction.dEdxOrientationVertexWindow", 6.0);
+  protonMaxChargeRatio = myConfig.get<double>("reconstruction.protonMaxChargeRatio", 0.4);
   myRecHitBuilder.setCleanClusterParameters(myConfig.get<double>("reconstruction.cleanClusterWindowTimeMM", -1.0),
                                             myConfig.get<double>("reconstruction.cleanClusterWindowStripMM", -1.0),
                                             myConfig.get<double>("reconstruction.cleanClusterThreshold", 0.2),
@@ -90,6 +93,20 @@ TrackBuilder::TrackBuilder(boost::property_tree::ptree& myConfig) {
     std::cout<<KRED<<"TrackBuilder: deconvolution requested, but the response file "
              <<"could not be read. Deconvolution is OFF."<<RST<<std::endl;
   }
+  // optional three-prong fit after the two-prong fit (ThreeProngBuilder)
+  threeProngFitEnabled = myConfig.get<bool>("reconstruction.threeProngFit", false);
+  ThreeProngBuilder::Settings aThreeProngSettings;
+  aThreeProngSettings.growthFactor = myConfig.get<double>("reconstruction.threeProngWidthGrowthFactor", aThreeProngSettings.growthFactor);
+  aThreeProngSettings.maxLossRatio = myConfig.get<double>("reconstruction.threeProngMaxLossRatio", aThreeProngSettings.maxLossRatio);
+  aThreeProngSettings.minProngSeparation = myConfig.get<double>("reconstruction.threeProngMinProngSeparation", aThreeProngSettings.minProngSeparation);
+  aThreeProngSettings.minProngAngle = myConfig.get<double>("reconstruction.threeProngMinProngAngle", aThreeProngSettings.minProngAngle);
+  aThreeProngSettings.momentumSigma = myConfig.get<double>("reconstruction.threeProngMomentumSigma", aThreeProngSettings.momentumSigma);
+  aThreeProngSettings.maxMomentumImbalance = myConfig.get<double>("reconstruction.threeProngMaxMomentumImbalance", aThreeProngSettings.maxMomentumImbalance);
+  myThreeProngBuilder.setSettings(aThreeProngSettings);
+  // expected sum of the momenta of the three alphas (run data; 0: at rest)
+  myThreeProngBuilder.setMomentumBalance(TVector3(myConfig.get<double>("beamParameters.momentumBalanceX", 0.0),
+                                                  myConfig.get<double>("beamParameters.momentumBalanceY", 0.0),
+                                                  myConfig.get<double>("beamParameters.momentumBalanceZ", 0.0)));
   const std::string gainTableFile = myConfig.get<std::string>("reconstruction.gainTableFile", "");
   if(!gainTableFile.empty()){
     try {
@@ -148,6 +165,7 @@ void TrackBuilder::setPressure(double aPressure) {
   myPressure = aPressure;
   mydEdxFitter.setGasConditions(myPressure, myTemperature);
   myRangeCalculator.setGasConditions(gas_mixture_type::CO2, myPressure, myTemperature);
+  myThreeProngBuilder.setGasConditions(myPressure, myTemperature);
 }
 /////////////////////////////////////////////////////////
 /////////////////////////////////////////////////////////
@@ -292,6 +310,7 @@ void TrackBuilder::reconstruct(){
     return;
   }
   mydEdxHisto = TH1F();
+  myThreeProngMatches.clear();
   hTimeProjection.Reset();  
   for(int iDir=definitions::projection_type::DIR_U;iDir<=definitions::projection_type::DIR_W;++iDir){
     makeRecHits(iDir);
@@ -313,6 +332,19 @@ void TrackBuilder::reconstruct(){
     aTrackCandidate = fitEventHypothesis(aTrackCandidate);
     // the track improved by the dE/dx fit (alpha, carbon): profile filled again
     myProfileBuilder.fill(aTrackCandidate);
+  }
+
+  // three prongs: a segment of the two-prong track whose width grows after the vertex is split
+  if(threeProngFitEnabled && aTrackCandidate.getSegments().size()==2 &&
+     aTrackCandidate.getSegments().front().getPID()==pid_type::ALPHA){
+    const ThreeProngBuilder::Result aThreeProng = myThreeProngBuilder.build(aTrackCandidate);
+    std::cout<<KBLU<<"Three-prong fit: "<<RST<<aThreeProng.message<<std::endl;
+    if(aThreeProng.valid){
+      const double twoProngLoss = aTrackCandidate.getHypothesisFitLoss();
+      aTrackCandidate = aThreeProng.track;
+      myProfileBuilder.fill(aTrackCandidate);
+      fitThreeProngdEdx(aTrackCandidate, twoProngLoss);
+    }
   }
 
   ///TEST
@@ -986,7 +1018,7 @@ TrackSegment3D TrackBuilder::buildSegment3D(int iTrack2DSeed, bool guiMode){
 
   TrackSegment3D a3DSeed;
   a3DSeed.setGeometry(myGeometryPtr); 
-  if(myMLTrackBuilder->isValid()) {
+  if(myMLTrackBuilder->isValid() && useMLSeed) {
     myMLTrackBuilder->run(myEventPtr);
     a3DSeed.setBiasTangent(myMLTrackBuilder->getBias(),
                            myMLTrackBuilder->getTangent());   
@@ -1171,7 +1203,7 @@ Track3D TrackBuilder::fitEventHypothesis(const Track3D & aTrackCandidate){
   // otherwise no constraint
   bool hasMLVertex = false;
   double mlVertexOffset = 0.0;
-  if(myMLTrackBuilder->isValid()) {
+  if(myMLTrackBuilder->isValid() && useMLConstraint) {
     myMLTrackBuilder->run(myEventPtr);
     mlVertexOffset = (myMLTrackBuilder->getCarbonEnd() - myMLTrackBuilder->getVertex()).Mag();
     hasMLVertex = true;
@@ -1236,6 +1268,10 @@ Track3D TrackBuilder::fitEventHypothesis(const Track3D & aTrackCandidate){
   }
 
   const pid_type eventType = best.eventType;
+  // 16O(gamma,p)15N above E_gamma = 12.13 MeV: a proton track of alpha-like length carries about
+  // 0.27 of the charge of an alpha, R ~ 0.27 instead of ~1. Tagged as proton + 15N; the ranges stay
+  // those of the alpha + carbon fit.
+  const bool isProton = eventType==C12_ALPHA && chargeRatio>0 && chargeRatio<protonMaxChargeRatio;
   const double vertexOffset = best.vertexOffset;
   const double alphaRange = best.alphaRange;
   const double carbonRange = best.carbonRange;
@@ -1262,7 +1298,7 @@ Track3D TrackBuilder::fitEventHypothesis(const Track3D & aTrackCandidate){
   alphaSegment.setStartEnd(vertexPos, alphaEnd);
   alphaSegment.setRecHits(myRawHits);
   alphaSegment.setDiffusion(best.diffusion);
-  alphaSegment.setPID(pid_type::ALPHA);
+  alphaSegment.setPID(isProton ? pid_type::PROTON : pid_type::ALPHA);
   aSplitTrackCandidate.addSegment(alphaSegment);
 
   std::cout<<KGRN<<"Fitted event hypothesis: "
@@ -1272,6 +1308,7 @@ Track3D TrackBuilder::fitEventHypothesis(const Track3D & aTrackCandidate){
            <<" mm, alpha range: "<<alphaRange
            <<" mm, carbon range: "<<carbonRange
            <<", fit loss: "<<best.loss;
+  if(isProton) std::cout<<", R = "<<chargeRatio<<" < "<<protonMaxChargeRatio<<": tagged as proton + 15N";
   if(eventType==C12_ALPHA){
     std::cout<<", kinematics: "<<(best.kinematics==dEdxFitter::Kinematics::O16 ? "O16" :
                                   best.kinematics==dEdxFitter::Kinematics::O18 ? "O18" : "free");
@@ -1284,46 +1321,53 @@ Track3D TrackBuilder::fitEventHypothesis(const Track3D & aTrackCandidate){
     carbonSegment.setStartEnd(vertexPos, carbonEnd);
     carbonSegment.setRecHits(myRawHits);
     carbonSegment.setDiffusion(best.diffusion);
-    carbonSegment.setPID(best.recoilPID); // CARBON_12 or CARBON_14 (O18 kinematics)
+    // CARBON_12 or CARBON_14 (O18 kinematics); NITROGEN_15 for a proton
+    carbonSegment.setPID(isProton ? pid_type::NITROGEN_15 : best.recoilPID);
     aSplitTrackCandidate.addSegment(carbonSegment);
   }
   return aSplitTrackCandidate;
 }
 /////////////////////////////////////////////////////////
 /////////////////////////////////////////////////////////
+/////////////////////////////////////////////////////////
+/////////////////////////////////////////////////////////
 namespace {
-  // loss of a multi-segment track: in each U/V/W projection every hit counts for its nearest
-  // segment (distance to the finite 2D segment), charge weighted, truncated at maxDistance
-  // (farther hits count with maxDistance, so moving away from hits does not pay)
-  double nearestSegmentLoss(const std::vector<TrackSegment3D> & segments,
-                            const std::vector<Hit2DCollection> & recHits, double maxDistance){
-    double loss = 0.0, chargeSum = 0.0;
-    for(int iDir=definitions::projection_type::DIR_U;iDir<=definitions::projection_type::DIR_W;++iDir){
-      if(iDir>=int(recHits.size())) break;
-      std::vector<TrackSegment2D> projections;
-      for(const auto & aSegment: segments) projections.push_back(aSegment.get2DProjection(iDir, 0, aSegment.getLength()));
-      for(const auto & aHit: recHits.at(iDir)){
-        const double charge = std::abs(aHit.getCharge());
-        TVector3 aPoint(aHit.getPosTime(), aHit.getPosStrip(), 0.0);
-        double best = maxDistance;
-        for(const auto & aProjection: projections){
-          const double length = aProjection.getLength();
-          const TVector3 tangent = aProjection.getTangent().Unit();
-          double lambda = (aPoint - aProjection.getStart())*tangent;
-          lambda = std::min(std::max(lambda, 0.0), length);
-          const double distance = (aPoint - (aProjection.getStart() + lambda*tangent)).Mag();
-          best = std::min(best, distance);
-        }
-        loss += charge*best*best;
-        chargeSum += charge;
+  // copy of a segment of a multi-segment track with the rec hits for which it is the nearest
+  // segment (distance to the finite 2D projections): the charge profiles of segments that overlap
+  // near the vertex, or along their length in a projection, then share the charge instead of
+  // counting it for each of them
+  TrackSegment3D withNearestHits(const TrackSegment3D & aSegment, const std::vector<TrackSegment3D> & segments){
+    if(segments.size()<2) return aSegment;
+    const auto & recHits = aSegment.getRecHits();
+    std::vector<Hit2DCollection> nearestHits(recHits.size());
+    auto distance = [](const TrackSegment2D & aProjection, const TVector3 & p){
+      const TVector3 t = aProjection.getTangent().Unit();
+      const double lambda = std::min(std::max((p - aProjection.getStart())*t, 0.0), aProjection.getLength());
+      return (p - (aProjection.getStart() + lambda*t)).Mag();
+    };
+    for(size_t iDir=0;iDir<recHits.size();++iDir){
+      const TrackSegment2D own = aSegment.get2DProjection(iDir, 0, aSegment.getLength());
+      std::vector<TrackSegment2D> others;
+      for(const auto & anOther: segments){
+        if((anOther.getStart()-aSegment.getStart()).Mag()<1E-6 && (anOther.getEnd()-aSegment.getEnd()).Mag()<1E-6) continue;
+        others.push_back(anOther.get2DProjection(iDir, 0, anOther.getLength()));
+      }
+      for(const auto & aHit: recHits[iDir]){
+        const TVector3 p(aHit.getPosTime(), aHit.getPosStrip(), 0.0);
+        const double d = distance(own, p);
+        bool nearest = true;
+        for(const auto & anOther: others) nearest = nearest && d<=distance(anOther, p);
+        if(nearest) nearestHits[iDir].push_back(aHit);
       }
     }
-    return chargeSum>0 ? loss/chargeSum : 0.0;
+    TrackSegment3D aCopy = aSegment;
+    aCopy.setRecHits(nearestHits);
+    return aCopy;
   }
 }
 /////////////////////////////////////////////////////////
 /////////////////////////////////////////////////////////
-bool TrackBuilder::fitClickedTrackToHits(){
+bool TrackBuilder::fitClickedTrackToHits(bool backToBack){
 
   const double maxDistance = 10.0;      // [mm] truncation of the hit distance
   const double vertexRange = 10.0;      // [mm] vertex shift allowed, each coordinate
@@ -1334,30 +1378,70 @@ bool TrackBuilder::fitClickedTrackToHits(){
   Track3D aTrack = myFittedTrack;
   std::vector<TrackSegment3D> segments = aTrack.getSegments();
   if(segments.size()<2) return false;
+  backToBack = backToBack && segments.size()==2;
   const std::vector<Hit2DCollection> recHits = segments.front().getRecHits();
-  const TVector3 vertex0 = segments.front().getStart();
+  TVector3 vertex0 = segments.front().getStart();
   std::vector<double> lengths;
   for(const auto & aSegment: segments) lengths.push_back(aSegment.getLength());
 
-  // parameters: vertex (x, y, z), then theta, phi of each segment; lengths fixed
-  const unsigned int nParams = 3 + 2*segments.size();
+  // back-to-back 2-prong (as the automatic reconstruction: one straight line split at the
+  // vertex): start from the line through the two clicked ends, the clicked vertex projected
+  // on it; the first segment along +t, the second along -t
+  TVector3 lineTangent;
+  if(backToBack){
+    const TVector3 end0 = segments[0].getEnd(), end1 = segments[1].getEnd();
+    if((end0-end1).Mag()<1.0) return false;
+    lineTangent = (end0-end1).Unit();
+    const double minLength = 0.5; // [mm]
+    double position = (vertex0-end1)*lineTangent;
+    position = std::min(std::max(position, minLength), (end0-end1).Mag()-minLength);
+    vertex0 = end1 + position*lineTangent;
+    lengths = {(end0-end1).Mag()-position, position};
+    segments[0].setStartEnd(vertex0, end0);
+    segments[1].setStartEnd(vertex0, end1);
+  }
+
+  // parameters: vertex (x, y, z), then theta, phi of each segment (back-to-back: of the
+  // common line); lengths fixed
+  const unsigned int nDirections = backToBack ? 1 : segments.size();
+  const unsigned int nParams = 3 + 2*nDirections;
   std::vector<double> start{vertex0.X(), vertex0.Y(), vertex0.Z()};
-  for(const auto & aSegment: segments){
-    start.push_back(aSegment.getTangent().Theta());
-    start.push_back(aSegment.getTangent().Phi());
+  if(backToBack){
+    start.push_back(lineTangent.Theta());
+    start.push_back(lineTangent.Phi());
+  }
+  else{
+    for(const auto & aSegment: segments){
+      start.push_back(aSegment.getTangent().Theta());
+      start.push_back(aSegment.getTangent().Phi());
+    }
   }
   auto makeSegments = [&](const double *par){
     std::vector<TrackSegment3D> result = segments;
     TVector3 aVertex(par[0], par[1], par[2]);
     for(size_t iSegment=0;iSegment<result.size();++iSegment){
       TVector3 aTangent;
-      aTangent.SetMagThetaPhi(1.0, par[3+2*iSegment], par[4+2*iSegment]);
+      if(backToBack) aTangent.SetMagThetaPhi(iSegment==0 ? 1.0 : -1.0, par[3], par[4]);
+      else aTangent.SetMagThetaPhi(1.0, par[3+2*iSegment], par[4+2*iSegment]);
       result[iSegment].setStartEnd(aVertex, aVertex + lengths[iSegment]*aTangent);
     }
     return result;
   };
-  auto lossFunction = [&](const double *par){ return nearestSegmentLoss(makeSegments(par), recHits, maxDistance); };
+  auto lossFunction = [&](const double *par){ return ThreeProngBuilder::nearestSegmentLoss(makeSegments(par), recHits, maxDistance); };
   const double initialLoss = lossFunction(start.data());
+  // back-to-back: the collinear start replaces the clicked track also when the fit fails
+  auto keepStart = [&](){
+    if(!backToBack) return false;
+    Track3D aStartTrack;
+    for(auto aSegment: makeSegments(start.data())){
+      aSegment.setRecHits(recHits);
+      aStartTrack.addSegment(aSegment);
+    }
+    aStartTrack.setHypothesisFitLoss(myFittedTrack.getHypothesisFitLoss());
+    myFittedTrack = aStartTrack;
+    myProfileBuilder.fill(myFittedTrack);
+    return true;
+  };
 
   ROOT::Fit::Fitter aFitter;
   aFitter.Config().MinimizerOptions().SetMinimizerType("Minuit2");
@@ -1371,9 +1455,10 @@ bool TrackBuilder::fitClickedTrackToHits(){
     settings.SetLimits(start[iPar]-range, start[iPar]+range);
   }
   if(!aFitter.FitFCN() || !(aFitter.Result().MinFcnValue()<initialLoss)){
-    std::cout<<KRED<<"Fit of the clicked track to the hits: no improvement, clicked track kept "<<RST
-             <<"(loss "<<initialLoss<<")"<<std::endl;
-    return false;
+    std::cout<<KRED<<"Fit of the clicked track to the hits: no improvement, "
+             <<(backToBack ? "clicked ends joined by a straight line" : "clicked track kept")<<RST
+             <<" (loss "<<initialLoss<<")"<<std::endl;
+    return keepStart();
   }
   std::vector<TrackSegment3D> fitted = makeSegments(aFitter.Result().GetParams());
 
@@ -1393,10 +1478,11 @@ bool TrackBuilder::fitClickedTrackToHits(){
     if(std::abs(length/lengths[iSegment]-1)>maxLengthChange) continue;
     fitted[iSegment].setStartEnd(aVertex, aVertex + length*aTangent);
   }
-  const double finalLoss = nearestSegmentLoss(fitted, recHits, maxDistance);
+  const double finalLoss = ThreeProngBuilder::nearestSegmentLoss(fitted, recHits, maxDistance);
   if(!(finalLoss<initialLoss)){
-    std::cout<<KRED<<"Fit of the clicked track to the hits: no improvement after the lengths, clicked track kept"<<RST<<std::endl;
-    return false;
+    std::cout<<KRED<<"Fit of the clicked track to the hits: no improvement after the lengths, "
+             <<(backToBack ? "clicked ends joined by a straight line" : "clicked track kept")<<RST<<std::endl;
+    return keepStart();
   }
 
   Track3D aFittedTrack;
@@ -1406,7 +1492,7 @@ bool TrackBuilder::fitClickedTrackToHits(){
   }
   aFittedTrack.setHypothesisFitLoss(myFittedTrack.getHypothesisFitLoss());
   const TVector3 vertex = fitted.front().getStart();
-  std::cout<<KGRN<<"Fit of the clicked track to the hits: loss "<<initialLoss<<" -> "<<finalLoss
+  std::cout<<KGRN<<"Fit of the clicked track to the hits"<<(backToBack ? " (back-to-back)" : "")<<": loss "<<initialLoss<<" -> "<<finalLoss
            <<", vertex moved by "<<(vertex-vertex0).Mag()<<" mm, lengths [mm]:";
   for(size_t iSegment=0;iSegment<fitted.size();++iSegment){
     std::cout<<" "<<lengths[iSegment]<<" -> "<<fitted[iSegment].getLength();
@@ -1428,16 +1514,37 @@ bool TrackBuilder::setDeconvolution(bool enable){
 }
 /////////////////////////////////////////////////////////
 /////////////////////////////////////////////////////////
+void TrackBuilder::setClickedTrack(const Track3D & aTrack){
+
+  mydEdxHisto = TH1F();
+  myClickeddEdx = ClickeddEdx();
+  Track3D aClickedTrack;
+  for(const auto & aSaved: aTrack.getSegments()){
+    TrackSegment3D aSegment;
+    aSegment.setGeometry(myGeometryPtr);
+    aSegment.setStartEnd(aSaved.getStart(), aSaved.getEnd());
+    aSegment.setRecHits(myRecHits);
+    aSegment.setPID(aSaved.getPID());
+    aClickedTrack.addSegment(aSegment);
+  }
+  myFittedTrack = aClickedTrack;
+  myFittedTrack.setHypothesisFitLoss(0);
+  myProfileBuilder.fill(myFittedTrack);
+}
+/////////////////////////////////////////////////////////
+/////////////////////////////////////////////////////////
 pid_type TrackBuilder::fitLongestSegmentdEdx(){
 
   mydEdxHisto = TH1F();
   myLongestAlphaEnd = 0.0;
+  myLongestAlphaNorm = 0.0;
   myClickeddEdx = ClickeddEdx();
   const auto & segments = myFittedTrack.getSegments();
   if(segments.empty()) return pid_type::UNKNOWN;
   auto longest = std::max_element(segments.begin(), segments.end(),
                                   [](const TrackSegment3D & a, const TrackSegment3D & b){ return a.getLength()<b.getLength(); });
-  const TrackSegment3D & aSegment = *longest;
+  // hits nearest to it (the other segments share the vertex region)
+  const TrackSegment3D aSegment = withNearestHits(*longest, segments);
   if(aSegment.getLength()<1) return pid_type::UNKNOWN;
   // profile from the vertex, normalised to 1 as TrackSegment3D::getChargeProfile(), but also for
   // short segments (that one skips 2D projections shorter than 30 mm)
@@ -1446,6 +1553,10 @@ pid_type TrackBuilder::fitLongestSegmentdEdx(){
     std::cout<<KRED<<"dE/dx fit of the longest segment: no charge along it."<<RST<<std::endl;
     return pid_type::UNKNOWN;
   }
+  // charge/mm per projection at the maximum: the shorter alphas are matched to the fit in these
+  // units (matchToLongestAlpha)
+  const int nProjections = myProfileBuilder.getNProjections(aSegment);
+  myLongestAlphaNorm = nProjections>0 ? hChargeProfile.GetMaximum()/nProjections : 0.0;
   hChargeProfile.Scale(1.0/hChargeProfile.GetMaximum());
 
   // diffusion range from the track width, as in fitEventHypothesis()
@@ -1475,6 +1586,41 @@ pid_type TrackBuilder::fitLongestSegmentdEdx(){
            <<" mm, carbon range: "<<aFit.carbonRange<<" mm, diffusion: "<<aFit.diffusion
            <<" mm/sqrt(cm), fit loss: "<<aFit.loss<<RST<<std::endl;
   return aFit.eventType;
+}
+/////////////////////////////////////////////////////////
+/////////////////////////////////////////////////////////
+void TrackBuilder::fitThreeProngdEdx(Track3D & aTrack, double fallbackLoss){
+
+  // as for a clicked 3-prong track: alpha-only dE/dx fit of the longest segment (the first one),
+  // then the shorter alphas matched to it (lengths from dE/dx); the track itself is not changed
+  // The fitter limits the alpha range to the profile length (the segment length): the longest
+  // segment is extended for the fit (its end from the charge profile is not a limit for dE/dx)
+  myThreeProngMatches.clear();
+  const double lengthMargin = 1.3; //parameter to be moved to configuration
+  Track3D aFitTrack = aTrack;      // fitLongestSegmentdEdx works on the current track
+  TrackSegment3D & aLongest = aFitTrack.getSegments().front();
+  aLongest.setStartEnd(aLongest.getStart(), aLongest.getStart() + lengthMargin*aLongest.getLength()*aLongest.getTangent().Unit());
+  aFitTrack.update();
+  myFittedTrack = aFitTrack;
+  if(fitLongestSegmentdEdx()==pid_type::UNKNOWN){
+    aTrack.setHypothesisFitLoss(fallbackLoss); // dE/dx loss of the two-prong hypothesis
+    return;
+  }
+  const HypothesisFit aFit = getHypothesisFit();
+  if(aFit.alphaRange>0.99*aLongest.getLength()){
+    std::cout<<KRED<<"Three-prong dE/dx fit: alpha range at the fit limit ("<<aLongest.getLength()<<" mm)"<<RST<<std::endl;
+  }
+  aTrack.setHypothesisFitLoss(aFit.loss);
+  aTrack.getSegments().front().setDiffusion(aFit.diffusion);
+  myThreeProngMatches.resize(aTrack.getSegments().size());
+  for(size_t iSegment=1;iSegment<aTrack.getSegments().size();++iSegment){
+    myThreeProngMatches[iSegment] = matchToLongestAlpha(aTrack.getSegments().at(iSegment));
+    const auto & aMatch = myThreeProngMatches[iSegment];
+    std::cout<<KBLU<<"Three-prong alpha "<<iSegment+1<<": "<<RST<<"length "<<aTrack.getSegments().at(iSegment).getLength()
+             <<" mm, "<<(aMatch.valid ? "matched to the longest alpha with delta "+std::to_string(aMatch.delta)+
+                                         " mm -> length from dE/dx "+std::to_string(aMatch.length)+" mm"
+                                       : std::string("not matched"))<<std::endl;
+  }
 }
 /////////////////////////////////////////////////////////
 /////////////////////////////////////////////////////////
@@ -1533,22 +1679,35 @@ pid_type TrackBuilder::fitClickedTwoProngdEdx(const std::string & label){
 /////////////////////////////////////////////////////////
 TrackBuilder::ProfileMatch TrackBuilder::matchToLongestAlpha(const TrackSegment3D & aSegment) const {
 
+  // The profile of the shorter alpha, in charge/mm per projection in the units of the longest
+  // alpha's fit (same gas, same particle: the same charge/mm at the same residual range), shifted
+  // by delta onto the fitted model. The scale is fitted within +-maxScaleDeviation only: with a free
+  // scale any part of a featureless (falling, below the Bragg peak) curve fits a short track.
+  // The first min(overlapSkip, overlapFraction x length) mm are not used: the other prongs from
+  // the vertex are within the profile radius there.
+  const double maxScaleDeviation = 1.3; //parameter to be moved to configuration
+  const double overlapSkip = 4.0;       //[mm] parameter to be moved to configuration
+  const double overlapFraction = 0.4;   //parameter to be moved to configuration
   ProfileMatch aMatch;
-  if(mydEdxHisto.GetEntries()==0 || !(myLongestAlphaEnd>0) || aSegment.getLength()<1) return aMatch;
-  TH1F hProfile = myProfileBuilder.getSegmentProfile(aSegment);
+  if(mydEdxHisto.GetEntries()==0 || !(myLongestAlphaEnd>0) || !(myLongestAlphaNorm>0) || aSegment.getLength()<1) return aMatch;
+  const int nProjections = myProfileBuilder.getNProjections(aSegment);
+  if(nProjections<1) return aMatch;
+  // hits nearest to it among the segments of the current track (overlapping prongs share the charge)
+  TH1F hProfile = myProfileBuilder.getSegmentProfile(withNearestHits(aSegment, myFittedTrack.getSegments()));
   if(!(hProfile.GetMaximum()>0)) return aMatch;
-  hProfile.Scale(1.0/hProfile.GetMaximum());
+  hProfile.Scale(1.0/(nProjections*myLongestAlphaNorm));
   TF1 aModel = mydEdxFitter.getFittedModel();
 
-  // bins from the segment vertex to 1.2 x its length (before the vertex: the other tracks)
+  // bins from the end of the vertex overlap to 1.2 x the length (before the vertex: the other tracks)
+  const double xMin = std::min(overlapSkip, overlapFraction*aSegment.getLength());
   std::vector<std::pair<double,double>> points;
   for(int iBin=1;iBin<=hProfile.GetNbinsX();++iBin){
     double x = hProfile.GetBinCenter(iBin);
-    if(x<0 || x>1.2*aSegment.getLength()) continue;
+    if(x<xMin || x>1.2*aSegment.getLength()) continue;
     points.push_back({x, hProfile.GetBinContent(iBin)});
   }
   if(points.size()<3) return aMatch;
-  // residual for a shift delta, with the best scale (analytic)
+  // residual for a shift delta, with the best scale within the allowed range (analytic, clamped)
   auto residual = [&](double delta, double & scale){
     double sumHM = 0, sumMM = 0, sumHH = 0;
     for(const auto & [x, h]: points){
@@ -1556,16 +1715,16 @@ TrackBuilder::ProfileMatch TrackBuilder::matchToLongestAlpha(const TrackSegment3
       sumHM += h*m; sumMM += m*m; sumHH += h*h;
     }
     scale = sumMM>0 ? sumHM/sumMM : 0.0;
-    return sumHH - scale*sumHM;
+    scale = std::min(std::max(scale, 1.0/maxScaleDeviation), maxScaleDeviation);
+    return sumHH - 2*scale*sumHM + scale*scale*sumMM;
   };
   double bestDelta = 0, bestScale = 0, best = std::numeric_limits<double>::max();
   const double step = 0.1; // [mm]
   for(double delta=0;delta<=myLongestAlphaEnd;delta+=step){
     double scale = 0;
     double value = residual(delta, scale);
-    if(scale>0 && value<best){ best = value; bestDelta = delta; bestScale = scale; }
+    if(value<best){ best = value; bestDelta = delta; bestScale = scale; }
   }
-  if(!(bestScale>0)) return aMatch;
   aMatch.valid = true;
   aMatch.delta = bestDelta;
   aMatch.scale = bestScale;
