@@ -36,6 +36,11 @@
  *           to a crash without a config file).
  *  [PORT-9] main() returns 0 after a successful run (it returned 1, so the run
  *           script stopped with "shuAnalysis failed" after the first chunk).
+ *  [PORT-10] getMaxCharge_time(): the cloned histogram is detached from the
+ *           current ROOT directory before Clear() empties its name. Renaming an
+ *           object kept in the directory's hash list made its deletion crash
+ *           (segmentation violation in TList::RecursiveRemove with ROOT 6.34,
+ *           first event). The computed value is not changed.
  *
  * Output: file BATCH_<outputName> with the TTree "tree" - identical branches
  * as produced by the old program.
@@ -864,6 +869,7 @@ double getMaxCharge_time(std::tuple<std::shared_ptr<TH2D>, std::shared_ptr<TH2D>
 
 
 	TH1D* clone = (TH1D*)projU->Clone();
+	clone->SetDirectory(nullptr); // [PORT-10] detach before Clear() renames it (crash in ROOT 6.34)
 	clone->Reset();
 	clone->Clear();
 

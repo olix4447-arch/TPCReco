@@ -51,6 +51,17 @@ double calculateDistance(double x1, double y1, double z1, double x2, double y2, 
   return std::sqrt(std::pow(x2 - x1, 2) + std::pow(y2 - y1, 2) + std::pow(z2 - z1, 2));
 }
 ////////////////////////////////////////////////////////////////////////////////
+void replaceVertex(Event3D & aEvent3D, const TVector3 & aVertex, const Geometry3DConfig & aConfig){
+
+  const Cartesian3D & selected = aEvent3D.cartesian[aEvent3D.selectedPair];
+  aEvent3D.vertex = aVertex;
+  const double mag_alpha  = (selected.alphaEnd-aVertex).Mag();
+  const double mag_carbon = (selected.carbonEnd-aVertex).Mag();
+  aEvent3D.isFlipped = aConfig.swapIfCarbonLonger && (mag_carbon > mag_alpha);
+  aEvent3D.alphaEnd  = aEvent3D.isFlipped ? selected.carbonEnd : selected.alphaEnd;
+  aEvent3D.carbonEnd = aEvent3D.isFlipped ? selected.alphaEnd : selected.carbonEnd;
+}
+////////////////////////////////////////////////////////////////////////////////
 Event3D build3D(const std::array<PlanePoints, 3> & planes, const GeometryTPC & geometry, const Geometry3DConfig & aConfig){
 
   using definitions::projection_type;

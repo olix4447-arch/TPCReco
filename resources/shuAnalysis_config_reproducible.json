@@ -27,6 +27,11 @@
     "_comment": "MODULE 3. swapIfCarbonLonger: swap alpha and carbon end when the carbon end is farther from the vertex (isFlipped)",
     "swapIfCarbonLonger": true
   },
+  "hybrid": {
+    "_comment": "reconstruction.algorithm = hybrid only. vertex3D: tpcreco = 3D vertex of the TPCReco dE/dx fit, shu = shuAnalysis 3D vertex from the seeded 2D fits; seed2DFits: start the 2D alpha-side line fits of each plane at the projected TPCReco vertex instead of the charge-gradient candidate",
+    "vertex3D": "tpcreco",
+    "seed2DFits": true
+  },
   "random": {
     "_comment": "seed of TRandom3 for the dithering: 0 = time(NULL) (original). perEventSeed: reseed from (seed, runId, eventId) for every event (reproducible in any order, e.g. tpcWebGUI; use with seed > 0)",
     "seed": 12345,

@@ -1,0 +1,88 @@
+diff --git a/Reconstruction/include/TPCReco/ShuDenoising.h b/Reconstruction/include/TPCReco/ShuDenoising.h
+index 0ee147c..8883e4c 100644
+--- a/Reconstruction/include/TPCReco/ShuDenoising.h
++++ b/Reconstruction/include/TPCReco/ShuDenoising.h
+@@ -14,6 +14,7 @@
+ ////////////////////////////////////////////////////////////////////////////////
+ #include <array>
+ #include <memory>
++#include <string>
+ #include <utility>
+ #include <vector>
+ 
+@@ -40,6 +41,13 @@ private:
+   bool myStatus;
+ };
+ 
++/// Unique name for a temporary projection (TH2::ProjectionX/Y). With the default name "<histo>_px"
++/// TH2::ProjectionX() REUSES any object of that name already known to ROOT (gROOT->FindObject), e.g.
++/// the TrackBuilder member hTimeProjection, a copy of the projection of the same event histogram made
++/// in TrackBuilder::setEvent(): deleting the returned "temporary" then frees an object owned elsewhere
++/// ("free(): invalid size" in tpcWebGUI). A unique name always gives a new, private histogram.
++std::string uniqueProjectionName(const char * tag);
++
+ /// applyThreshold(): mean and sample standard deviation of ALL bins with time bin >= firstTimeBin
+ /// (signal included), threshold = mean + nSigma*sigma; bins below the threshold (all time bins)
+ /// are set to 0. In place.
+diff --git a/Reconstruction/src/ShuDenoising.cpp b/Reconstruction/src/ShuDenoising.cpp
+index 72161a2..83dfcc7 100644
+--- a/Reconstruction/src/ShuDenoising.cpp
++++ b/Reconstruction/src/ShuDenoising.cpp
+@@ -2,6 +2,7 @@
+ // shuAnalysis (version 2) - MODULE 1: denoising and 2D clustering (see ShuDenoising.h)
+ ////////////////////////////////////////////////////////////////////////////////
+ #include <algorithm>
++#include <atomic>
+ #include <cmath>
+ #include <iostream>
+ 
+@@ -11,6 +12,11 @@
+ 
+ namespace shu {
+ 
++////////////////////////////////////////////////////////////////////////////////
++std::string uniqueProjectionName(const char * tag){
++  static std::atomic<unsigned long> counter{0};
++  return std::string("shu_")+tag+"_"+std::to_string(counter++);
++}
+ ////////////////////////////////////////////////////////////////////////////////
+ void applyThreshold(TH2D & hist, const DenoisingConfig & aConfig){
+ 
+@@ -176,9 +182,10 @@ double getMaxCharge_time(const PlaneHistos & histos){
+ 
+   NoAddDirectoryScope noDirectory;
+   // charge per time bin of each plane
+-  std::unique_ptr<TH1D> projU(histos[0]->ProjectionX());
+-  std::unique_ptr<TH1D> projV(histos[1]->ProjectionX());
+-  std::unique_ptr<TH1D> projW(histos[2]->ProjectionX());
++  // unique names: never reuse (and then delete) an existing "<histo>_px" object, see uniqueProjectionName()
++  std::unique_ptr<TH1D> projU(histos[0]->ProjectionX(uniqueProjectionName("pxU").c_str()));
++  std::unique_ptr<TH1D> projV(histos[1]->ProjectionX(uniqueProjectionName("pxV").c_str()));
++  std::unique_ptr<TH1D> projW(histos[2]->ProjectionX(uniqueProjectionName("pxW").c_str()));
+ 
+   std::unique_ptr<TH1D> sum(static_cast<TH1D*>(projU->Clone()));
+   sum->Reset();
+diff --git a/Reconstruction/src/ShuPipeline.cpp b/Reconstruction/src/ShuPipeline.cpp
+index 60dbfe9..0c05831 100644
+--- a/Reconstruction/src/ShuPipeline.cpp
++++ b/Reconstruction/src/ShuPipeline.cpp
+@@ -173,8 +173,8 @@ std::array<TLine, 6> ShuPipeline::reProject(const TVector3 & alpha, const TVecto
+ void ShuPipeline::setROI(TH2D & hist) const {
+ 
+   const VisualizationConfig & cfg = myConfig.visualization;
+-  std::unique_ptr<TH1D> projX(hist.ProjectionX());
+-  std::unique_ptr<TH1D> projY(hist.ProjectionY());
++  std::unique_ptr<TH1D> projX(hist.ProjectionX(uniqueProjectionName("roiX").c_str()));  // unique: see uniqueProjectionName()
++  std::unique_ptr<TH1D> projY(hist.ProjectionY(uniqueProjectionName("roiY").c_str()));
+   double maxX = projX->GetMaximum() * cfg.roiFraction;
+   double maxY = projY->GetMaximum() * cfg.roiFraction;
+   int xMin = projX->FindFirstBinAbove(maxX);
+@@ -224,7 +224,7 @@ void ShuPipeline::drawEvent(TCanvas & aCanvas, const ShuEventResult & aResult) c
+     }
+     // time projection of the clean cluster (in the ROI, as in the original)
+     aCanvas.cd(iDir+4);
+-    TH1D *hTime = hClean->ProjectionX(Form("%s_px%d", hClean->GetName(), iDir));
++    TH1D *hTime = hClean->ProjectionX(uniqueProjectionName("drawTime").c_str());
+     hTime->SetDirectory(nullptr);
+     hTime->SetBit(TObject::kCanDelete);
+     hTime->Draw(myConfig.visualization.drawOption.c_str());

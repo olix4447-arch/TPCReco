@@ -42,6 +42,9 @@ void forEachParameter(Config & c, Visitor && visit){
 
   visit("geometry3D.swapIfCarbonLonger", c.geometry3D.swapIfCarbonLonger);
 
+  visit("hybrid.vertex3D", c.hybrid.vertex3D);
+  visit("hybrid.seed2DFits", c.hybrid.seed2DFits);
+
   visit("random.seed", c.random.seed);
   visit("random.perEventSeed", c.random.perEventSeed);
 
@@ -96,6 +99,7 @@ void validate(const ShuConfig & c){
   require(c.track2D.minimaGradientInit=="min" || c.track2D.minimaGradientInit=="lowest",
           "track2D.minimaGradientInit must be \"min\" (original) or \"lowest\"");
   require(c.track2D.endpointStep>0, "track2D.endpointStep must be > 0");
+  require(c.hybrid.vertex3D=="tpcreco" || c.hybrid.vertex3D=="shu", "hybrid.vertex3D must be \"tpcreco\" or \"shu\"");
   require(c.output.flushEvery>0, "output.flushEvery must be > 0");
 }
 

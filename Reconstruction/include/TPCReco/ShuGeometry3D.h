@@ -61,6 +61,10 @@ Cartesian3D getCar2p(const PlanePoints & one, const PlanePoints & two, const Geo
 /// sqrt(dx^2+dy^2+dz^2) (calculateDistance)
 double calculateDistance(double x1, double y1, double z1, double x2, double y2, double z2);
 
+/// hybrid: replace the 3D vertex of the event and redo the alpha/carbon orientation with it
+/// (ends of the selected pair as built, before any swap)
+void replaceVertex(Event3D & aEvent3D, const TVector3 & aVertex, const Geometry3DConfig & aConfig);
+
 /// all three pairs, choice of the pair, orientation (planes: [U, V, W])
 Event3D build3D(const std::array<PlanePoints, 3> & planes, const GeometryTPC & geometry, const Geometry3DConfig & aConfig);
 

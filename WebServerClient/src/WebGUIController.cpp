@@ -1388,6 +1388,10 @@ std::string WebGUIController::makeRecoText(const Track3D * aTrack) const {
     const shu::Event3D & aEvent3D = shuResult->event3D;
     out<<KBLU<<"shuAnalysis: "<<RST<<"plane pair "<<shu::planePairName(aEvent3D.selectedPair)
        <<(aEvent3D.isFlipped ? ", alpha and carbon end swapped (isFlipped)" : "")<<std::endl;
+    if(aTrackBuilder->isHybridAlgorithm()){
+      out<<KBLU<<"hybrid: "<<RST<<(shuResult->vertexSource==1 ? "vertex from the TPCReco dE/dx fit, arms from shuAnalysis"
+                                                              : "no 2-prong TPCReco fit, shuAnalysis vertex")<<std::endl;
+    }
     out<<KBLU<<"shuAnalysis chi2/ndf U, V, W: "<<RST
        <<format("%.2f", shuResult->planes[0].chi2pdof)<<", "<<format("%.2f", shuResult->planes[1].chi2pdof)<<", "
        <<format("%.2f", shuResult->planes[2].chi2pdof)<<std::endl;

@@ -23,7 +23,9 @@ tagged `[PORT-n]` in the source: includes of removed old modules (`EventGenerato
 compile) replaced by the `min()` of the original code; a missing `;`;
 `numberOfEntries()` -> `numberOfEvents()`; `setRemovePedestal(true)` -> `"remove": true`
 in the pedestal block; nested config keys `input.dataFile` / `input.geometryFile` accepted;
-options `--geometryFile` and `--seed`; usage check `argc<2`; exit code 0.
+options `--geometryFile` and `--seed`; usage check `argc<2`; exit code 0; in
+`getMaxCharge_time()` the cloned histogram is detached from the ROOT directory before
+`Clear()` renames it (the original crashed on the first event with ROOT 6.34).
 
 ```bash
 shuAnalysis config.json --dataFile <4 GRAW files, comma separated> --singleAsadGrawFile 1 \

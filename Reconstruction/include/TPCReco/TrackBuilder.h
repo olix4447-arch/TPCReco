@@ -107,10 +107,15 @@ public:
   /// The track is kept when the fit fails or does not improve it. Returns true when updated.
   bool fitClickedTrackToHits();
 
-  /// reconstruction algorithm (reconstruction.algorithm): "standard" or "shu" (the shuAnalysis
-  /// pipeline of ShuPipeline.h, configured by the JSON file reconstruction.shuConfigFile)
+  /// reconstruction algorithm (reconstruction.algorithm): "standard", "shu" (the shuAnalysis
+  /// pipeline of ShuPipeline.h, configured by the JSON file reconstruction.shuConfigFile) or "hybrid"
+  /// (vertex from the standard TPCReco reconstruction, alpha and carbon arms from the shuAnalysis pipeline)
   const std::string & getAlgorithm() const { return myAlgorithm; }
+  /// true for "shu" and "hybrid" (both produce a shuAnalysis result)
   bool isShuAlgorithm() const { return myShuPipeline!=nullptr; }
+  bool isHybridAlgorithm() const { return myAlgorithm=="hybrid"; }
+  /// hybrid: the standard TPCReco track of the current event, whose vertex was given to the shuAnalysis pipeline
+  const Track3D & getHybridTPCRecoTrack() const { return myHybridTPCRecoTrack; }
   /// shuAnalysis pipeline and its result for the current event (nullptr with the standard algorithm)
   const shu::ShuPipeline * getShuPipeline() const { return myShuPipeline.get(); }
   const shu::ShuEventResult * getShuResult() const { return myShuPipeline ? &myShuPipeline->getResult() : nullptr; }
@@ -120,7 +125,13 @@ private:
   /// reconstruct() with the shuAnalysis algorithm: track = ALPHA + CARBON_12 segments from the
   /// shuAnalysis 3D points, rec hits = shuAnalysis clean clusters; the TPCReco quantities that
   /// shuAnalysis does not have (dE/dx fit loss and diffusion, R) are computed for this track
-  void reconstructShu();
+  void reconstructShu(const TVector3 * externalVertex = nullptr);
+
+  /// reconstruct() with the hybrid algorithm: the standard reconstruction (straight 3D line + dE/dx
+  /// event hypothesis fit) gives the vertex (start of its ALPHA segment, 2-prong fits only); the
+  /// shuAnalysis pipeline then fits the alpha and carbon arms from this vertex. Without a 2-prong
+  /// TPCReco fit the shuAnalysis vertex is used (ShuEventResult::vertexSource = 0).
+  void reconstructHybrid();
 
   void setPressure(double aPressure);
 
@@ -281,7 +292,8 @@ private:
   double minTkLenghtWithHypothesis{30}; //parameter to be moved to configuration
 
   std::string myAlgorithm{"standard"};             ///< reconstruction.algorithm
-  std::shared_ptr<shu::ShuPipeline> myShuPipeline; ///< set with reconstruction.algorithm = shu
+  std::shared_ptr<shu::ShuPipeline> myShuPipeline; ///< set with reconstruction.algorithm = shu or hybrid
+  Track3D myHybridTPCRecoTrack;                    ///< hybrid: standard TPCReco track of the current event
 
 };
 #endif

@@ -9,6 +9,7 @@ add_subdirectory(DummyModule)
 add_subdirectory(EventFileExporter)
 add_subdirectory(TPCDigitizerRandom)
 add_subdirectory(TPCDigitizerSRC)
+add_subdirectory(TPCNoiseSimulator)
 add_subdirectory(Track3DBuilder)
 add_subdirectory(TrackTruncator)
 add_subdirectory(TriggerSimulator)
@@ -89,6 +90,7 @@ set(module_sources
     ${geant_sim_sources}
     ${tpc_digitizer_random_sources}
     ${tpc_digitizer_src_sources}
+    ${tpc_noise_simulator_sources}
     ${build_track3d_sources}
     ${track_truncator_sources}
     ${trigger_simulator_sources}

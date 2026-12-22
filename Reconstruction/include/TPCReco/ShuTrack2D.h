@@ -43,6 +43,7 @@ struct PlanePoints {
   double chi2pdof{-999.9}; ///< chi2/ndf of the line fit (-999.9: fit not done or failed, as in the original)
   bool trackFound{true};   ///< trackFoundU/V/W of the original (never changed there)
   int fitStatus{0};        ///< 0: fit done, -1: TFitResultPtr==-1 (all points = failedFitValue before dithering)
+  bool vertexSeeded{false};///< hybrid: the 2D fit started from an external (TPCReco) vertex, not from findMinima()
 
   using Tuple = std::tuple<TVector2, TVector2, TVector2, TVector2, TVector2, TVector2>;
   /// the tuple stored in the original output tree (pointsU_Save, ...)
@@ -73,8 +74,10 @@ std::tuple<TVector2, TVector2, TVector2, TVector2> fitAlphaEnd4(const TH2D & his
 /// width of the time bins [mm] (difference of the first two bin centres)
 double findHistProperties(const TH2D & hist);
 
-/// the full 2D reconstruction of one plane (findImprovedMinima4 of the original); rand2 = generator of the dithering
-PlanePoints findImprovedMinima4(const TH2D & hist, TRandom3 & rand2, const Track2DConfig & aConfig);
+/// the full 2D reconstruction of one plane (findImprovedMinima4 of the original); rand2 = generator of the dithering.
+/// vertexSeed (hybrid algorithm): if given, it replaces the vertex candidate of findMinima()
+PlanePoints findImprovedMinima4(const TH2D & hist, TRandom3 & rand2, const Track2DConfig & aConfig,
+                                const TVector2 * vertexSeed = nullptr);
 
 /// charge on the carbon side (element 0) and on the alpha side (element 1) of the vertex, along alpha->carbon
 std::vector<double> chargeDistribution(const TH2D & hist, const PlanePoints & points);

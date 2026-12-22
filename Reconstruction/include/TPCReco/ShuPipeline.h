@@ -70,6 +70,9 @@ struct ShuEventResult {
   double cluster_max_charge{-12345.6}; ///< maximum over time bins of the U+V+W clean charge
   double cluster_total_charge{-12345.6};
   bool beamTrigger{false};             ///< charge of the clean U cluster at strip position 65+-5 mm (HasTriggerInYRange)
+  /// hybrid algorithm: 0 = shuAnalysis vertex (no external vertex), 1 = TPCReco vertex used
+  int vertexSource{0};
+  TVector3 tpcrecoVertex{-12345.6, -12345.6, -12345.6}; ///< external (TPCReco) vertex given to reconstruct()
 };
 
 /// Pipeline of the shuAnalysis reconstruction (the event loop is done by the caller:
@@ -82,8 +85,11 @@ public:
   const ShuConfig & getConfig() const { return myConfig; }
   unsigned int getSeed() const { return mySeed; }
 
-  /// shuAnalysis reconstruction of the event (MODULES 1-3)
-  const ShuEventResult & reconstruct(EventTPC & aEvent);
+  /// shuAnalysis reconstruction of the event (MODULES 1-3). externalVertex (hybrid algorithm): 3D vertex
+  /// from another reconstruction (TPCReco); with hybrid.seed2DFits it replaces the vertex candidate of the
+  /// 2D fits in each plane (projected to time / strip position), with hybrid.vertex3D = "tpcreco" it is
+  /// also the 3D vertex of the result
+  const ShuEventResult & reconstruct(EventTPC & aEvent, const TVector3 * externalVertex = nullptr);
   const ShuEventResult & getResult() const { return myResult; }
 
   /// TPCReco track of a result: segment 1 = ALPHA (vertex -> alpha end), segment 2 = CARBON_12
@@ -162,12 +168,14 @@ private:
   double rawInput_max_charge{0}, rawInput_total_charge{0};
   double distanceUV{0}, distanceUW{0}, distanceVW{0};
   int fitStatusU{0}, fitStatusV{0}, fitStatusW{0};
+  int vertexSource{0};
+  TVector3 tpcrecoVertex;
 };
 
 /// extra branch of the tpcReco trackTree with the shuAnalysis variables (Double_t leaves)
 class ShuTrackTreeBranch {
 public:
-  static constexpr int nLeaves = 32;
+  static constexpr int nLeaves = 36;
   /// names of the leaves, in the order of the values
   static const std::array<const char *, nLeaves> & leafNames();
   void attach(TTree * aTree, const std::string & branchName = "shu");

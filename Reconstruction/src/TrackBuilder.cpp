@@ -100,9 +100,10 @@ TrackBuilder::TrackBuilder(boost::property_tree::ptree& myConfig) {
     }
   }
 
-  // reconstruction algorithm: "standard" (this class) or "shu" (shuAnalysis pipeline, ShuPipeline.h)
+  // reconstruction algorithm: "standard" (this class), "shu" (shuAnalysis pipeline, ShuPipeline.h)
+  // or "hybrid" (standard vertex + shuAnalysis arms)
   myAlgorithm = myConfig.get<std::string>("reconstruction.algorithm", "standard");
-  if(myAlgorithm=="shu"){
+  if(myAlgorithm=="shu" || myAlgorithm=="hybrid"){
     shu::ShuConfig aShuConfig;
     try {
       aShuConfig = shu::ShuConfig::fromJsonFile(myConfig.get<std::string>("reconstruction.shuConfigFile", ""));
@@ -111,13 +112,15 @@ TrackBuilder::TrackBuilder(boost::property_tree::ptree& myConfig) {
       exit(1);
     }
     myShuPipeline = std::make_shared<shu::ShuPipeline>(aShuConfig);
-    std::cout<<KBLU<<"TrackBuilder: shuAnalysis reconstruction (version 2), TRandom3 seed: "<<RST
+    std::cout<<KBLU<<"TrackBuilder: "<<(myAlgorithm=="hybrid" ? "hybrid reconstruction (TPCReco vertex + shuAnalysis arms)"
+                                                                  : "shuAnalysis reconstruction (version 2)")
+             <<", TRandom3 seed: "<<RST
              <<myShuPipeline->getSeed()<<KBLU<<", parameters:"<<RST<<std::endl;
     aShuConfig.print(std::cout);
   }
   else if(myAlgorithm!="standard"){
     std::cerr<<KRED<<"TrackBuilder: unknown reconstruction.algorithm: "<<RST<<myAlgorithm
-             <<KRED<<" (allowed: standard, shu)"<<RST<<std::endl;
+             <<KRED<<" (allowed: standard, shu, hybrid)"<<RST<<std::endl;
     exit(1);
   }
 }
@@ -283,8 +286,9 @@ void TrackBuilder::setEvent(std::shared_ptr<EventTPC> aEvent){
 /////////////////////////////////////////////////////////
 void TrackBuilder::reconstruct(){
 
-  if(myShuPipeline){ // reconstruction.algorithm = shu
-    reconstructShu();
+  if(myShuPipeline){ // reconstruction.algorithm = shu or hybrid
+    if(isHybridAlgorithm()) reconstructHybrid();
+    else reconstructShu();
     return;
   }
   mydEdxHisto = TH1F();
@@ -339,7 +343,33 @@ void TrackBuilder::reconstruct(){
 }
 /////////////////////////////////////////////////////////
 /////////////////////////////////////////////////////////
-void TrackBuilder::reconstructShu(){
+void TrackBuilder::reconstructHybrid(){
+
+  // 1) standard TPCReco reconstruction, as in reconstruct(): rec hits, straight 3D line, dE/dx hypothesis fit
+  mydEdxHisto = TH1F();
+  hTimeProjection.Reset();
+  for(int iDir=definitions::projection_type::DIR_U;iDir<=definitions::projection_type::DIR_W;++iDir) makeRecHits(iDir);
+  myTrack3DSeed = buildSegment3D();
+  Track3D aTrackCandidate;
+  aTrackCandidate.addSegment(myTrack3DSeed);
+  aTrackCandidate = fitTrack3D(aTrackCandidate);
+  myProfileBuilder.fill(aTrackCandidate);
+  if(aTrackCandidate.getLength()>minTkLenghtWithHypothesis) aTrackCandidate = fitEventHypothesis(aTrackCandidate);
+  myHybridTPCRecoTrack = aTrackCandidate;
+
+  // vertex: start of the ALPHA segment of a 2-prong (alpha + carbon) hypothesis fit
+  const auto & segments = aTrackCandidate.getSegments();
+  const bool hasVertex = segments.size()==2 && segments.front().getPID()==pid_type::ALPHA;
+  const TVector3 vertex = hasVertex ? segments.front().getStart() : TVector3();
+  if(hasVertex) std::cout<<KBLU<<"Hybrid: TPCReco vertex "<<RST<<"("<<vertex.X()<<", "<<vertex.Y()<<", "<<vertex.Z()<<") mm"<<std::endl;
+  else std::cout<<KRED<<"Hybrid: no 2-prong TPCReco fit, shuAnalysis vertex used"<<RST<<std::endl;
+
+  // 2) shuAnalysis arms from this vertex
+  reconstructShu(hasVertex ? &vertex : nullptr);
+}
+/////////////////////////////////////////////////////////
+/////////////////////////////////////////////////////////
+void TrackBuilder::reconstructShu(const TVector3 * externalVertex){
 
   mydEdxHisto = TH1F();
   myClickeddEdx = ClickeddEdx();
@@ -348,7 +378,7 @@ void TrackBuilder::reconstructShu(){
   hTimeProjection.Reset();
 
   // shuAnalysis: denoising, 2D reconstruction, 3D geometry (MODULES 1-3)
-  const shu::ShuEventResult & aResult = myShuPipeline->reconstruct(*myEventPtr);
+  const shu::ShuEventResult & aResult = myShuPipeline->reconstruct(*myEventPtr, externalVertex);
 
   // rec hits = shuAnalysis clean clusters: shown by the GUIs, used for the TPCReco quantities
   for(int iDir=definitions::projection_type::DIR_U;iDir<=definitions::projection_type::DIR_W;++iDir){
@@ -364,7 +394,7 @@ void TrackBuilder::reconstructShu(){
     const shu::TPCRecoCompatConfig & compat = myShuPipeline->getConfig().tpcreco;
     // TPCReco dE/dx fit of this 2-prong track, vertex constrained to the shuAnalysis vertex; the
     // shuAnalysis geometry is NOT changed, only the fit loss and the diffusion are stored
-    if(compat.dEdxFit && fitClickedTwoProngdEdx("shuAnalysis 2-prong")!=pid_type::UNKNOWN){
+    if(compat.dEdxFit && fitClickedTwoProngdEdx(isHybridAlgorithm() ? "hybrid 2-prong" : "shuAnalysis 2-prong")!=pid_type::UNKNOWN){
       const HypothesisFit aFit = getHypothesisFit();
       myFittedTrack.setHypothesisFitLoss(aFit.loss);
       for(auto & aSegment: myFittedTrack.getSegments()) aSegment.setDiffusion(aFit.diffusion);
@@ -384,7 +414,7 @@ void TrackBuilder::reconstructShu(){
       }
     }
   }
-  std::cout<<KBLU<<"Reconstructed track (shuAnalysis): "<<RST<<std::endl;
+  std::cout<<KBLU<<"Reconstructed track ("<<(isHybridAlgorithm() ? "hybrid" : "shuAnalysis")<<"): "<<RST<<std::endl;
   std::cout<<myEventPtr->GetEventInfo()<<std::endl;
   if(aResult.skipped) std::cout<<KRED<<"shuAnalysis: no charge island in at least one plane - event skipped"<<RST<<std::endl;
   else std::cout<<myFittedTrack<<std::endl;

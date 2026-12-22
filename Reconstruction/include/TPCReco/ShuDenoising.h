@@ -14,6 +14,7 @@
 ////////////////////////////////////////////////////////////////////////////////
 #include <array>
 #include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -39,6 +40,13 @@ public:
 private:
   bool myStatus;
 };
+
+/// Unique name for a temporary projection (TH2::ProjectionX/Y). With the default name "<histo>_px"
+/// TH2::ProjectionX() REUSES any object of that name already known to ROOT (gROOT->FindObject), e.g.
+/// the TrackBuilder member hTimeProjection, a copy of the projection of the same event histogram made
+/// in TrackBuilder::setEvent(): deleting the returned "temporary" then frees an object owned elsewhere
+/// ("free(): invalid size" in tpcWebGUI). A unique name always gives a new, private histogram.
+std::string uniqueProjectionName(const char * tag);
 
 /// applyThreshold(): mean and sample standard deviation of ALL bins with time bin >= firstTimeBin
 /// (signal included), threshold = mean + nSigma*sigma; bins below the threshold (all time bins)

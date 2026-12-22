@@ -300,7 +300,8 @@ double findHistProperties(const TH2D & hist){
   return contentX2-contentX1;
 }
 ////////////////////////////////////////////////////////////////////////////////
-PlanePoints findImprovedMinima4(const TH2D & hist, TRandom3 & rand2, const Track2DConfig & aConfig){
+PlanePoints findImprovedMinima4(const TH2D & hist, TRandom3 & rand2, const Track2DConfig & aConfig,
+                                const TVector2 * vertexSeed){
 
   PlanePoints aResult;
 
@@ -312,7 +313,9 @@ PlanePoints findImprovedMinima4(const TH2D & hist, TRandom3 & rand2, const Track
   TVector2 farEndpoint  = std::get<0>(points);
   TVector2 nearEndpoint = std::get<1>(points);
   TVector2 maxima       = std::get<2>(points);
-  TVector2 minima = findMinima(hist, farEndpoint, maxima, aConfig);
+  // vertex candidate: charge gradient along farEndpoint -> maximum (original), or the external seed (hybrid)
+  TVector2 minima = vertexSeed ? *vertexSeed : findMinima(hist, farEndpoint, maxima, aConfig);
+  aResult.vertexSeeded = (vertexSeed!=nullptr);
 
   auto updatedPoints = fitAlphaEnd4(hist, farEndpoint, minima, aResult.chi2pdof, aResult.fitStatus, aConfig);
   TVector2 vertex   = std::get<0>(updatedPoints);

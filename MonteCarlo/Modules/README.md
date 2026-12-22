@@ -33,6 +33,9 @@ implement `VModule`'s pure virtual methods:
   strip response histograms from a ROOT file that corresponds to the chosen TPC working conditions (including:
   drift velocity, electronics sampling rate and peaking time, "effective" Gaussian diffusion). More strip response
   ROOT files can be generated using ROOT macro [testStripResponseCalculator](../../Reconstruction/examples/testStripResponseCalculator.cxx).
+* [TPCNoiseSimulator](TPCNoiseSimulator) - electronic noise of the GET readout and signal-induced crosstalk measured on data
+  (noise profile made with `noise_extract.py` of the shu_tools); turns the noiseless digitized `PEventTPC` into the map
+  TPCReco makes from data (every strip and time cell, event pedestal, saturation)
 
 `RunController` class creates all the modules, initializes them (Init method), runs Process method in the right order, and then cleans up with Finish method.
 
@@ -95,6 +98,7 @@ Place after `Generator`. Mutually exclusive with `ToyIonizationSilmulator`.
 - Optional: [TrackTruncator](TrackTruncator) - Required for truncated `Track3D`s/`SimEvent`s. Place after `TriggerSimulator` (if present) or after `TPCDigitizerRandom`/`TPCDigitizerSRC` (otherwise).
 - Optional: [TPCDigitizerRandom](TPCDigitizerRandom) - Required for raw signals. Place after `TriggerSimulator` (if present) or after `GeantSim`/`ToyIonizationSimulator` (otherwise). Mutually exclusive with `TPCDigitizerSRC`.
 - Optional: [TPCDigitizerSRC](TPCDigitizerSRC) - Required for raw signals. Place after `TriggerSimulator` (if present) or after `GeantSim`/`ToyIonizationSimulator` (otherwise). Mutually exclusive with `TPCDigitizerRandom`.
+- Optional: [TPCNoiseSimulator](TPCNoiseSimulator) - Electronic noise and crosstalk. Place right after `TPCDigitizerSRC`/`TPCDigitizerRandom`. The per-track maps of `Track3DBuilder` (true `RecHit2D`) stay noiseless.
 - Optional: [Track3DBuilder](Track3DBuilder) - Required for `Track3D`s. Place after `TPCDigitizer[*]` (if present), else after `TrackTruncator`/`TriggerSimulator` (if present), else after `GeantSim`/`ToyIonizationSimulator`. One of `TPCDigitizer[*]` modules must be present in order to populate `RecHit2D` deposits per track in `Track3D` collections.
 - MANDATORY: [EventFileExporter](EventFileExporter) - Should be the very last module.
 
@@ -432,6 +436,54 @@ from the true and the trigger-shifted vertex): sigma^2 = sigma0^2 + D^2 d, with 
 non-diffusion part). Diffusion coefficients for the HIgS 2022 working points (pure CO2, Magboltz): 0.199 mm/sqrt(cm)
 (190 mbar, 3332 V), 0.205 (250 mbar, 2744 V), 0.263 (130 mbar, 1764 V); D_L = D_T within 1 %.
 * `"driftSubCharges"` - `int`, optional (default 10), number of sub-charges per hit for the drift diffusion
+
+## TPCNoiseSimulator
+
+Configuration template:
+
+```json
+{
+  "NoiseProfile": "noise_profile.root",
+  "Model": "overlay",
+  "OverlayMode": "asad",
+  "EnableThermalNoise": true,
+  "EnableFPNNoise": true,
+  "EnableCrosstalk": true,
+  "EnableSaturation": true,
+  "NoiseScale": 1.0,
+  "CrosstalkScale": 1.0,
+  "MinPedestalCell": 5,
+  "MaxPedestalCell": 25,
+  "MinSignalCell": 5,
+  "MaxSignalCell": 506,
+  "Quantization": 0.125
+}
+```
+
+where:
+
+* `"NoiseProfile"` - `string`, ROOT file of `noise_extract.py` (per-channel noise spectra, AGET-coherent cross spectra,
+  crosstalk coefficients, Model A parameters, library of real noise blocks)
+* `"Model"` - `string`: `"overlay"` (real noise blocks of the data, 64 channels of one AGET, picked per AGET position),
+  `"spectral"` (Gaussian noise with the measured PSD of every channel + the four AGET-coherent components of every AsAd
+  with their measured 4x4 cross-spectral matrix), `"parametric"` (white noise shaped by the AGET response, variance from a
+  per-plane strip-length law, white floor, one coherent component per AGET)
+* `"OverlayMode"` - `string`, overlay model only: `"block"` (independent blocks), `"asad"` (blocks of one data event for
+  the 4 AGETs of an AsAd when available), `"event"` (one data event for all AGETs when available)
+* `"EnableThermalNoise"` - `bool`, channel-independent noise
+* `"EnableFPNNoise"` - `bool`, AGET-coherent noise (residual of the FPN subtraction, common mode)
+* `"EnableCrosstalk"` - `bool`, crosstalk alpha*A + beta*dA/dt, A = sum of the signals of the strips of the other planes
+  crossing the strip, of the other channels of the same AGET and of the remaining channels
+* `"EnableSaturation"` - `bool`, 12-bit saturation: value <= 4095 - raw pedestal of the channel
+* `"NoiseScale"`, `"CrosstalkScale"` - `float`, optional scale factors (default 1)
+* `"MinPedestalCell"` ... `"MaxSignalCell"` - `int`, optional, default: cells of the noise profile. Must be the
+  `pedestal.*` cells of the reconstruction: the pedestal options of tpcReco do nothing on MC files, the module applies
+  the event pedestal (mean of signal + crosstalk + noise over the pedestal cells) itself
+* `"Quantization"` - `float`, optional, rounds the output values to this step [ADC], default 0.125 (far below the noise,
+  makes the output files about 1.5 times smaller); 0 = off
+
+The output map has every connected strip and every time cell `MinSignalCell`...`MaxSignalCell` (about 0.5 M entries per
+event, about 3 MB per event in the output file).
 
 ## Track3DBuilder
 

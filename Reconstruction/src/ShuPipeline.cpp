@@ -67,7 +67,7 @@ ShuPipeline::ShuPipeline(const ShuConfig & aConfig) : myConfig(aConfig) {
   myRandom.SetSeed(mySeed);
 }
 ////////////////////////////////////////////////////////////////////////////////
-const ShuEventResult & ShuPipeline::reconstruct(EventTPC & aEvent){
+const ShuEventResult & ShuPipeline::reconstruct(EventTPC & aEvent, const TVector3 * externalVertex){
 
   NoAddDirectoryScope noDirectory;
   myResult = ShuEventResult();
@@ -100,9 +100,24 @@ const ShuEventResult & ShuPipeline::reconstruct(EventTPC & aEvent){
   }
   myResult.cluster_total_charge = getTotalCharge_UVW(myResult.clean);
 
+  // hybrid: the external vertex projected to each plane (X = time [mm] = Z, Y = strip position [mm])
+  if(externalVertex && !myGeometryPtr) throw std::logic_error("shu::ShuPipeline: geometry not set");
+  std::array<TVector2, 3> vertexSeeds;
+  const bool seed2D = externalVertex && myConfig.hybrid.seed2DFits;
+  if(externalVertex){
+    myResult.vertexSource = 1;
+    myResult.tpcrecoVertex = *externalVertex;
+    for(int iDir=definitions::projection_type::DIR_U; iDir<=definitions::projection_type::DIR_W; ++iDir){
+      bool errFlag = false;
+      const double stripPos = myGeometryPtr->Cartesian2posUVW(externalVertex->X(), externalVertex->Y(), iDir, errFlag);
+      vertexSeeds[iDir] = TVector2(externalVertex->Z(), stripPos);
+    }
+  }
+
   // RECONSTRUCT (MODULE 2): U, V, W in this order (one random stream, as in the original)
   for(int iDir=definitions::projection_type::DIR_U; iDir<=definitions::projection_type::DIR_W; ++iDir){
-    myResult.planes[iDir] = findImprovedMinima4(*myResult.clean[iDir], myRandom, myConfig.track2D);
+    myResult.planes[iDir] = findImprovedMinima4(*myResult.clean[iDir], myRandom, myConfig.track2D,
+                                                seed2D ? &vertexSeeds[iDir] : nullptr);
   }
   myResult.beamTrigger = hasTriggerInYRange(*myResult.clean[definitions::projection_type::DIR_U],
                                             myConfig.trigger.beamTriggerYCenter, myConfig.trigger.beamTriggerYWidth);
@@ -110,6 +125,9 @@ const ShuEventResult & ShuPipeline::reconstruct(EventTPC & aEvent){
   // Convert to XYZ (MODULE 3)
   if(!myGeometryPtr) throw std::logic_error("shu::ShuPipeline: geometry not set");
   myResult.event3D = build3D(myResult.planes, *myGeometryPtr, myConfig.geometry3D);
+  if(externalVertex && myConfig.hybrid.vertex3D=="tpcreco"){
+    replaceVertex(myResult.event3D, *externalVertex, myConfig.geometry3D);
+  }
 
   // SAVE: event quantities in the order of the original
   myResult.raw_max_charge = getMaxCharge_time(histos);     // on the masks (original definition)
@@ -173,8 +191,8 @@ std::array<TLine, 6> ShuPipeline::reProject(const TVector3 & alpha, const TVecto
 void ShuPipeline::setROI(TH2D & hist) const {
 
   const VisualizationConfig & cfg = myConfig.visualization;
-  std::unique_ptr<TH1D> projX(hist.ProjectionX());
-  std::unique_ptr<TH1D> projY(hist.ProjectionY());
+  std::unique_ptr<TH1D> projX(hist.ProjectionX(uniqueProjectionName("roiX").c_str()));  // unique: see uniqueProjectionName()
+  std::unique_ptr<TH1D> projY(hist.ProjectionY(uniqueProjectionName("roiY").c_str()));
   double maxX = projX->GetMaximum() * cfg.roiFraction;
   double maxY = projY->GetMaximum() * cfg.roiFraction;
   int xMin = projX->FindFirstBinAbove(maxX);
@@ -224,7 +242,7 @@ void ShuPipeline::drawEvent(TCanvas & aCanvas, const ShuEventResult & aResult) c
     }
     // time projection of the clean cluster (in the ROI, as in the original)
     aCanvas.cd(iDir+4);
-    TH1D *hTime = hClean->ProjectionX(Form("%s_px%d", hClean->GetName(), iDir));
+    TH1D *hTime = hClean->ProjectionX(uniqueProjectionName("drawTime").c_str());
     hTime->SetDirectory(nullptr);
     hTime->SetBit(TObject::kCanDelete);
     hTime->Draw(myConfig.visualization.drawOption.c_str());
@@ -242,7 +260,8 @@ void ShuPipeline::print(std::ostream & out, const ShuEventResult & aResult, int 
     if(aResult.skipped) out<<KRED<<" skipped (no charge island in a plane)"<<RST<<std::endl;
     else out<<" pair "<<planePairName(e3D.selectedPair)
             <<", alpha "<<(e3D.alphaEnd-e3D.vertex).Mag()<<" mm, carbon "<<(e3D.carbonEnd-e3D.vertex).Mag()<<" mm"
-            <<(e3D.isFlipped ? ", flipped" : "")<<std::endl;
+            <<(e3D.isFlipped ? ", flipped" : "")
+            <<(aResult.vertexSource==1 ? ", TPCReco vertex" : "")<<std::endl;
     return;
   }
   // verbose>=2: printout of the print mode of the original
@@ -353,6 +372,9 @@ ShuTreeWriter::ShuTreeWriter(const std::string & treeName, const std::string & f
   myTree->Branch("fitStatusU", &fitStatusU, "fitStatusU/I");
   myTree->Branch("fitStatusV", &fitStatusV, "fitStatusV/I");
   myTree->Branch("fitStatusW", &fitStatusW, "fitStatusW/I");
+  // hybrid algorithm
+  myTree->Branch("vertexSource", &vertexSource, "vertexSource/I");
+  myTree->Branch("tpcrecoVertex", &tpcrecoVertex);
 }
 ////////////////////////////////////////////////////////////////////////////////
 void ShuTreeWriter::fill(const ShuEventResult & aResult, long entry, double eventDeltaTimeSec){
@@ -383,6 +405,8 @@ void ShuTreeWriter::fill(const ShuEventResult & aResult, long entry, double even
   rawInput_total_charge = aResult.rawInput_total_charge;
   distanceUV = distanceUW = distanceVW = -12345.6;
   fitStatusU = fitStatusV = fitStatusW = 0;
+  vertexSource = aResult.vertexSource;
+  tpcrecoVertex = aResult.tpcrecoVertex;
 
   if(aResult.skipped || !aResult.processed){
     skipped = true;
@@ -453,7 +477,8 @@ const std::array<const char *, ShuTrackTreeBranch::nLeaves> & ShuTrackTreeBranch
     "totalNumberLitPixelsU", "totalNumberLitPixelsV", "totalNumberLitPixelsW",
     "raw_max_charge", "raw_total_charge", "rawInput_max_charge", "rawInput_total_charge",
     "cluster_max_charge", "cluster_total_charge",
-    "beamtrigger_65_5", "deltaTimeSec"}};
+    "beamtrigger_65_5", "deltaTimeSec",
+    "vertexSource", "tpcrecoVertexX", "tpcrecoVertexY", "tpcrecoVertexZ"}};
   return names;
 }
 ////////////////////////////////////////////////////////////////////////////////
@@ -490,6 +515,10 @@ void ShuTrackTreeBranch::set(const ShuEventResult & aResult, long entry, double 
   myValues[i++] = aResult.cluster_total_charge;
   myValues[i++] = aResult.beamTrigger;
   myValues[i++] = deltaTimeSec;
+  myValues[i++] = aResult.vertexSource;
+  myValues[i++] = aResult.tpcrecoVertex.X();
+  myValues[i++] = aResult.tpcrecoVertex.Y();
+  myValues[i++] = aResult.tpcrecoVertex.Z();
 }
 
 } // namespace shu

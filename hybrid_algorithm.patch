@@ -1,0 +1,504 @@
+diff --git a/Reconstruction/include/TPCReco/ShuConfig.h b/Reconstruction/include/TPCReco/ShuConfig.h
+index 6cd2b7c..4eb84f3 100644
+--- a/Reconstruction/include/TPCReco/ShuConfig.h
++++ b/Reconstruction/include/TPCReco/ShuConfig.h
+@@ -56,6 +56,16 @@ struct Geometry3DConfig {
+   bool swapIfCarbonLonger{true};          ///< isFlipped: swap alpha and carbon end if |C-V| > |A-V| (original: yes)
+ };
+ 
++/// reconstruction.algorithm = hybrid: TPCReco vertex + shuAnalysis arms
++struct HybridConfig {
++  /// 3D vertex of the event: "tpcreco" = vertex of the TPCReco dE/dx fit (start of its ALPHA segment);
++  /// "shu" = the shuAnalysis 3D vertex built from the 2D fits seeded by the projected TPCReco vertex
++  std::string vertex3D{"tpcreco"};
++  /// seed the 2D fits of each plane with the projected TPCReco vertex instead of the charge-gradient
++  /// vertex candidate of findMinima() (the alpha-side line fit then starts at the TPCReco vertex)
++  bool seed2DFits{true};
++};
++
+ /// random numbers of the dithering
+ struct RandomConfig {
+   unsigned int seed{0};                   ///< TRandom3 seed; 0 = time(NULL) (original behaviour)
+@@ -99,6 +109,7 @@ struct ShuConfig {
+   DenoisingConfig denoising;
+   Track2DConfig track2D;
+   Geometry3DConfig geometry3D;
++  HybridConfig hybrid;
+   RandomConfig random;
+   TriggerConfig trigger;
+   TPCRecoCompatConfig tpcreco;
+diff --git a/Reconstruction/include/TPCReco/ShuGeometry3D.h b/Reconstruction/include/TPCReco/ShuGeometry3D.h
+index bef0425..e962a1b 100644
+--- a/Reconstruction/include/TPCReco/ShuGeometry3D.h
++++ b/Reconstruction/include/TPCReco/ShuGeometry3D.h
+@@ -61,6 +61,10 @@ Cartesian3D getCar2p(const PlanePoints & one, const PlanePoints & two, const Geo
+ /// sqrt(dx^2+dy^2+dz^2) (calculateDistance)
+ double calculateDistance(double x1, double y1, double z1, double x2, double y2, double z2);
+ 
++/// hybrid: replace the 3D vertex of the event and redo the alpha/carbon orientation with it
++/// (ends of the selected pair as built, before any swap)
++void replaceVertex(Event3D & aEvent3D, const TVector3 & aVertex, const Geometry3DConfig & aConfig);
++
+ /// all three pairs, choice of the pair, orientation (planes: [U, V, W])
+ Event3D build3D(const std::array<PlanePoints, 3> & planes, const GeometryTPC & geometry, const Geometry3DConfig & aConfig);
+ 
+diff --git a/Reconstruction/include/TPCReco/ShuPipeline.h b/Reconstruction/include/TPCReco/ShuPipeline.h
+index 06e82e6..f9aed71 100644
+--- a/Reconstruction/include/TPCReco/ShuPipeline.h
++++ b/Reconstruction/include/TPCReco/ShuPipeline.h
+@@ -70,6 +70,9 @@ struct ShuEventResult {
+   double cluster_max_charge{-12345.6}; ///< maximum over time bins of the U+V+W clean charge
+   double cluster_total_charge{-12345.6};
+   bool beamTrigger{false};             ///< charge of the clean U cluster at strip position 65+-5 mm (HasTriggerInYRange)
++  /// hybrid algorithm: 0 = shuAnalysis vertex (no external vertex), 1 = TPCReco vertex used
++  int vertexSource{0};
++  TVector3 tpcrecoVertex{-12345.6, -12345.6, -12345.6}; ///< external (TPCReco) vertex given to reconstruct()
+ };
+ 
+ /// Pipeline of the shuAnalysis reconstruction (the event loop is done by the caller:
+@@ -82,8 +85,11 @@ public:
+   const ShuConfig & getConfig() const { return myConfig; }
+   unsigned int getSeed() const { return mySeed; }
+ 
+-  /// shuAnalysis reconstruction of the event (MODULES 1-3)
+-  const ShuEventResult & reconstruct(EventTPC & aEvent);
++  /// shuAnalysis reconstruction of the event (MODULES 1-3). externalVertex (hybrid algorithm): 3D vertex
++  /// from another reconstruction (TPCReco); with hybrid.seed2DFits it replaces the vertex candidate of the
++  /// 2D fits in each plane (projected to time / strip position), with hybrid.vertex3D = "tpcreco" it is
++  /// also the 3D vertex of the result
++  const ShuEventResult & reconstruct(EventTPC & aEvent, const TVector3 * externalVertex = nullptr);
+   const ShuEventResult & getResult() const { return myResult; }
+ 
+   /// TPCReco track of a result: segment 1 = ALPHA (vertex -> alpha end), segment 2 = CARBON_12
+@@ -162,12 +168,14 @@ private:
+   double rawInput_max_charge{0}, rawInput_total_charge{0};
+   double distanceUV{0}, distanceUW{0}, distanceVW{0};
+   int fitStatusU{0}, fitStatusV{0}, fitStatusW{0};
++  int vertexSource{0};
++  TVector3 tpcrecoVertex;
+ };
+ 
+ /// extra branch of the tpcReco trackTree with the shuAnalysis variables (Double_t leaves)
+ class ShuTrackTreeBranch {
+ public:
+-  static constexpr int nLeaves = 32;
++  static constexpr int nLeaves = 36;
+   /// names of the leaves, in the order of the values
+   static const std::array<const char *, nLeaves> & leafNames();
+   void attach(TTree * aTree, const std::string & branchName = "shu");
+diff --git a/Reconstruction/include/TPCReco/ShuTrack2D.h b/Reconstruction/include/TPCReco/ShuTrack2D.h
+index 5147dad..eb1086c 100644
+--- a/Reconstruction/include/TPCReco/ShuTrack2D.h
++++ b/Reconstruction/include/TPCReco/ShuTrack2D.h
+@@ -43,6 +43,7 @@ struct PlanePoints {
+   double chi2pdof{-999.9}; ///< chi2/ndf of the line fit (-999.9: fit not done or failed, as in the original)
+   bool trackFound{true};   ///< trackFoundU/V/W of the original (never changed there)
+   int fitStatus{0};        ///< 0: fit done, -1: TFitResultPtr==-1 (all points = failedFitValue before dithering)
++  bool vertexSeeded{false};///< hybrid: the 2D fit started from an external (TPCReco) vertex, not from findMinima()
+ 
+   using Tuple = std::tuple<TVector2, TVector2, TVector2, TVector2, TVector2, TVector2>;
+   /// the tuple stored in the original output tree (pointsU_Save, ...)
+@@ -73,8 +74,10 @@ std::tuple<TVector2, TVector2, TVector2, TVector2> fitAlphaEnd4(const TH2D & his
+ /// width of the time bins [mm] (difference of the first two bin centres)
+ double findHistProperties(const TH2D & hist);
+ 
+-/// the full 2D reconstruction of one plane (findImprovedMinima4 of the original); rand2 = generator of the dithering
+-PlanePoints findImprovedMinima4(const TH2D & hist, TRandom3 & rand2, const Track2DConfig & aConfig);
++/// the full 2D reconstruction of one plane (findImprovedMinima4 of the original); rand2 = generator of the dithering.
++/// vertexSeed (hybrid algorithm): if given, it replaces the vertex candidate of findMinima()
++PlanePoints findImprovedMinima4(const TH2D & hist, TRandom3 & rand2, const Track2DConfig & aConfig,
++                                const TVector2 * vertexSeed = nullptr);
+ 
+ /// charge on the carbon side (element 0) and on the alpha side (element 1) of the vertex, along alpha->carbon
+ std::vector<double> chargeDistribution(const TH2D & hist, const PlanePoints & points);
+diff --git a/Reconstruction/include/TPCReco/TrackBuilder.h b/Reconstruction/include/TPCReco/TrackBuilder.h
+index 2083a5e..b9ec668 100644
+--- a/Reconstruction/include/TPCReco/TrackBuilder.h
++++ b/Reconstruction/include/TPCReco/TrackBuilder.h
+@@ -107,10 +107,15 @@ public:
+   /// The track is kept when the fit fails or does not improve it. Returns true when updated.
+   bool fitClickedTrackToHits();
+ 
+-  /// reconstruction algorithm (reconstruction.algorithm): "standard" or "shu" (the shuAnalysis
+-  /// pipeline of ShuPipeline.h, configured by the JSON file reconstruction.shuConfigFile)
++  /// reconstruction algorithm (reconstruction.algorithm): "standard", "shu" (the shuAnalysis
++  /// pipeline of ShuPipeline.h, configured by the JSON file reconstruction.shuConfigFile) or "hybrid"
++  /// (vertex from the standard TPCReco reconstruction, alpha and carbon arms from the shuAnalysis pipeline)
+   const std::string & getAlgorithm() const { return myAlgorithm; }
++  /// true for "shu" and "hybrid" (both produce a shuAnalysis result)
+   bool isShuAlgorithm() const { return myShuPipeline!=nullptr; }
++  bool isHybridAlgorithm() const { return myAlgorithm=="hybrid"; }
++  /// hybrid: the standard TPCReco track of the current event, whose vertex was given to the shuAnalysis pipeline
++  const Track3D & getHybridTPCRecoTrack() const { return myHybridTPCRecoTrack; }
+   /// shuAnalysis pipeline and its result for the current event (nullptr with the standard algorithm)
+   const shu::ShuPipeline * getShuPipeline() const { return myShuPipeline.get(); }
+   const shu::ShuEventResult * getShuResult() const { return myShuPipeline ? &myShuPipeline->getResult() : nullptr; }
+@@ -120,7 +125,13 @@ private:
+   /// reconstruct() with the shuAnalysis algorithm: track = ALPHA + CARBON_12 segments from the
+   /// shuAnalysis 3D points, rec hits = shuAnalysis clean clusters; the TPCReco quantities that
+   /// shuAnalysis does not have (dE/dx fit loss and diffusion, R) are computed for this track
+-  void reconstructShu();
++  void reconstructShu(const TVector3 * externalVertex = nullptr);
++
++  /// reconstruct() with the hybrid algorithm: the standard reconstruction (straight 3D line + dE/dx
++  /// event hypothesis fit) gives the vertex (start of its ALPHA segment, 2-prong fits only); the
++  /// shuAnalysis pipeline then fits the alpha and carbon arms from this vertex. Without a 2-prong
++  /// TPCReco fit the shuAnalysis vertex is used (ShuEventResult::vertexSource = 0).
++  void reconstructHybrid();
+ 
+   void setPressure(double aPressure);
+ 
+@@ -281,7 +292,8 @@ private:
+   double minTkLenghtWithHypothesis{30}; //parameter to be moved to configuration
+ 
+   std::string myAlgorithm{"standard"};             ///< reconstruction.algorithm
+-  std::shared_ptr<shu::ShuPipeline> myShuPipeline; ///< set with reconstruction.algorithm = shu
++  std::shared_ptr<shu::ShuPipeline> myShuPipeline; ///< set with reconstruction.algorithm = shu or hybrid
++  Track3D myHybridTPCRecoTrack;                    ///< hybrid: standard TPCReco track of the current event
+ 
+ };
+ #endif
+diff --git a/Reconstruction/src/ShuConfig.cpp b/Reconstruction/src/ShuConfig.cpp
+index d70d83c..dadd8f6 100644
+--- a/Reconstruction/src/ShuConfig.cpp
++++ b/Reconstruction/src/ShuConfig.cpp
+@@ -42,6 +42,9 @@ void forEachParameter(Config & c, Visitor && visit){
+ 
+   visit("geometry3D.swapIfCarbonLonger", c.geometry3D.swapIfCarbonLonger);
+ 
++  visit("hybrid.vertex3D", c.hybrid.vertex3D);
++  visit("hybrid.seed2DFits", c.hybrid.seed2DFits);
++
+   visit("random.seed", c.random.seed);
+   visit("random.perEventSeed", c.random.perEventSeed);
+ 
+@@ -96,6 +99,7 @@ void validate(const ShuConfig & c){
+   require(c.track2D.minimaGradientInit=="min" || c.track2D.minimaGradientInit=="lowest",
+           "track2D.minimaGradientInit must be \"min\" (original) or \"lowest\"");
+   require(c.track2D.endpointStep>0, "track2D.endpointStep must be > 0");
++  require(c.hybrid.vertex3D=="tpcreco" || c.hybrid.vertex3D=="shu", "hybrid.vertex3D must be \"tpcreco\" or \"shu\"");
+   require(c.output.flushEvery>0, "output.flushEvery must be > 0");
+ }
+ 
+diff --git a/Reconstruction/src/ShuGeometry3D.cpp b/Reconstruction/src/ShuGeometry3D.cpp
+index dff7d1e..4c87883 100644
+--- a/Reconstruction/src/ShuGeometry3D.cpp
++++ b/Reconstruction/src/ShuGeometry3D.cpp
+@@ -51,6 +51,17 @@ double calculateDistance(double x1, double y1, double z1, double x2, double y2,
+   return std::sqrt(std::pow(x2 - x1, 2) + std::pow(y2 - y1, 2) + std::pow(z2 - z1, 2));
+ }
+ ////////////////////////////////////////////////////////////////////////////////
++void replaceVertex(Event3D & aEvent3D, const TVector3 & aVertex, const Geometry3DConfig & aConfig){
++
++  const Cartesian3D & selected = aEvent3D.cartesian[aEvent3D.selectedPair];
++  aEvent3D.vertex = aVertex;
++  const double mag_alpha  = (selected.alphaEnd-aVertex).Mag();
++  const double mag_carbon = (selected.carbonEnd-aVertex).Mag();
++  aEvent3D.isFlipped = aConfig.swapIfCarbonLonger && (mag_carbon > mag_alpha);
++  aEvent3D.alphaEnd  = aEvent3D.isFlipped ? selected.carbonEnd : selected.alphaEnd;
++  aEvent3D.carbonEnd = aEvent3D.isFlipped ? selected.alphaEnd : selected.carbonEnd;
++}
++////////////////////////////////////////////////////////////////////////////////
+ Event3D build3D(const std::array<PlanePoints, 3> & planes, const GeometryTPC & geometry, const Geometry3DConfig & aConfig){
+ 
+   using definitions::projection_type;
+diff --git a/Reconstruction/src/ShuPipeline.cpp b/Reconstruction/src/ShuPipeline.cpp
+index 0c05831..490df78 100644
+--- a/Reconstruction/src/ShuPipeline.cpp
++++ b/Reconstruction/src/ShuPipeline.cpp
+@@ -67,7 +67,7 @@ ShuPipeline::ShuPipeline(const ShuConfig & aConfig) : myConfig(aConfig) {
+   myRandom.SetSeed(mySeed);
+ }
+ ////////////////////////////////////////////////////////////////////////////////
+-const ShuEventResult & ShuPipeline::reconstruct(EventTPC & aEvent){
++const ShuEventResult & ShuPipeline::reconstruct(EventTPC & aEvent, const TVector3 * externalVertex){
+ 
+   NoAddDirectoryScope noDirectory;
+   myResult = ShuEventResult();
+@@ -100,9 +100,24 @@ const ShuEventResult & ShuPipeline::reconstruct(EventTPC & aEvent){
+   }
+   myResult.cluster_total_charge = getTotalCharge_UVW(myResult.clean);
+ 
++  // hybrid: the external vertex projected to each plane (X = time [mm] = Z, Y = strip position [mm])
++  if(externalVertex && !myGeometryPtr) throw std::logic_error("shu::ShuPipeline: geometry not set");
++  std::array<TVector2, 3> vertexSeeds;
++  const bool seed2D = externalVertex && myConfig.hybrid.seed2DFits;
++  if(externalVertex){
++    myResult.vertexSource = 1;
++    myResult.tpcrecoVertex = *externalVertex;
++    for(int iDir=definitions::projection_type::DIR_U; iDir<=definitions::projection_type::DIR_W; ++iDir){
++      bool errFlag = false;
++      const double stripPos = myGeometryPtr->Cartesian2posUVW(externalVertex->X(), externalVertex->Y(), iDir, errFlag);
++      vertexSeeds[iDir] = TVector2(externalVertex->Z(), stripPos);
++    }
++  }
++
+   // RECONSTRUCT (MODULE 2): U, V, W in this order (one random stream, as in the original)
+   for(int iDir=definitions::projection_type::DIR_U; iDir<=definitions::projection_type::DIR_W; ++iDir){
+-    myResult.planes[iDir] = findImprovedMinima4(*myResult.clean[iDir], myRandom, myConfig.track2D);
++    myResult.planes[iDir] = findImprovedMinima4(*myResult.clean[iDir], myRandom, myConfig.track2D,
++                                                seed2D ? &vertexSeeds[iDir] : nullptr);
+   }
+   myResult.beamTrigger = hasTriggerInYRange(*myResult.clean[definitions::projection_type::DIR_U],
+                                             myConfig.trigger.beamTriggerYCenter, myConfig.trigger.beamTriggerYWidth);
+@@ -110,6 +125,9 @@ const ShuEventResult & ShuPipeline::reconstruct(EventTPC & aEvent){
+   // Convert to XYZ (MODULE 3)
+   if(!myGeometryPtr) throw std::logic_error("shu::ShuPipeline: geometry not set");
+   myResult.event3D = build3D(myResult.planes, *myGeometryPtr, myConfig.geometry3D);
++  if(externalVertex && myConfig.hybrid.vertex3D=="tpcreco"){
++    replaceVertex(myResult.event3D, *externalVertex, myConfig.geometry3D);
++  }
+ 
+   // SAVE: event quantities in the order of the original
+   myResult.raw_max_charge = getMaxCharge_time(histos);     // on the masks (original definition)
+@@ -242,7 +260,8 @@ void ShuPipeline::print(std::ostream & out, const ShuEventResult & aResult, int
+     if(aResult.skipped) out<<KRED<<" skipped (no charge island in a plane)"<<RST<<std::endl;
+     else out<<" pair "<<planePairName(e3D.selectedPair)
+             <<", alpha "<<(e3D.alphaEnd-e3D.vertex).Mag()<<" mm, carbon "<<(e3D.carbonEnd-e3D.vertex).Mag()<<" mm"
+-            <<(e3D.isFlipped ? ", flipped" : "")<<std::endl;
++            <<(e3D.isFlipped ? ", flipped" : "")
++            <<(aResult.vertexSource==1 ? ", TPCReco vertex" : "")<<std::endl;
+     return;
+   }
+   // verbose>=2: printout of the print mode of the original
+@@ -353,6 +372,9 @@ ShuTreeWriter::ShuTreeWriter(const std::string & treeName, const std::string & f
+   myTree->Branch("fitStatusU", &fitStatusU, "fitStatusU/I");
+   myTree->Branch("fitStatusV", &fitStatusV, "fitStatusV/I");
+   myTree->Branch("fitStatusW", &fitStatusW, "fitStatusW/I");
++  // hybrid algorithm
++  myTree->Branch("vertexSource", &vertexSource, "vertexSource/I");
++  myTree->Branch("tpcrecoVertex", &tpcrecoVertex);
+ }
+ ////////////////////////////////////////////////////////////////////////////////
+ void ShuTreeWriter::fill(const ShuEventResult & aResult, long entry, double eventDeltaTimeSec){
+@@ -383,6 +405,8 @@ void ShuTreeWriter::fill(const ShuEventResult & aResult, long entry, double even
+   rawInput_total_charge = aResult.rawInput_total_charge;
+   distanceUV = distanceUW = distanceVW = -12345.6;
+   fitStatusU = fitStatusV = fitStatusW = 0;
++  vertexSource = aResult.vertexSource;
++  tpcrecoVertex = aResult.tpcrecoVertex;
+ 
+   if(aResult.skipped || !aResult.processed){
+     skipped = true;
+@@ -453,7 +477,8 @@ const std::array<const char *, ShuTrackTreeBranch::nLeaves> & ShuTrackTreeBranch
+     "totalNumberLitPixelsU", "totalNumberLitPixelsV", "totalNumberLitPixelsW",
+     "raw_max_charge", "raw_total_charge", "rawInput_max_charge", "rawInput_total_charge",
+     "cluster_max_charge", "cluster_total_charge",
+-    "beamtrigger_65_5", "deltaTimeSec"}};
++    "beamtrigger_65_5", "deltaTimeSec",
++    "vertexSource", "tpcrecoVertexX", "tpcrecoVertexY", "tpcrecoVertexZ"}};
+   return names;
+ }
+ ////////////////////////////////////////////////////////////////////////////////
+@@ -490,6 +515,10 @@ void ShuTrackTreeBranch::set(const ShuEventResult & aResult, long entry, double
+   myValues[i++] = aResult.cluster_total_charge;
+   myValues[i++] = aResult.beamTrigger;
+   myValues[i++] = deltaTimeSec;
++  myValues[i++] = aResult.vertexSource;
++  myValues[i++] = aResult.tpcrecoVertex.X();
++  myValues[i++] = aResult.tpcrecoVertex.Y();
++  myValues[i++] = aResult.tpcrecoVertex.Z();
+ }
+ 
+ } // namespace shu
+diff --git a/Reconstruction/src/ShuTrack2D.cpp b/Reconstruction/src/ShuTrack2D.cpp
+index cde5001..0ae92e7 100644
+--- a/Reconstruction/src/ShuTrack2D.cpp
++++ b/Reconstruction/src/ShuTrack2D.cpp
+@@ -300,7 +300,8 @@ double findHistProperties(const TH2D & hist){
+   return contentX2-contentX1;
+ }
+ ////////////////////////////////////////////////////////////////////////////////
+-PlanePoints findImprovedMinima4(const TH2D & hist, TRandom3 & rand2, const Track2DConfig & aConfig){
++PlanePoints findImprovedMinima4(const TH2D & hist, TRandom3 & rand2, const Track2DConfig & aConfig,
++                                const TVector2 * vertexSeed){
+ 
+   PlanePoints aResult;
+ 
+@@ -312,7 +313,9 @@ PlanePoints findImprovedMinima4(const TH2D & hist, TRandom3 & rand2, const Track
+   TVector2 farEndpoint  = std::get<0>(points);
+   TVector2 nearEndpoint = std::get<1>(points);
+   TVector2 maxima       = std::get<2>(points);
+-  TVector2 minima = findMinima(hist, farEndpoint, maxima, aConfig);
++  // vertex candidate: charge gradient along farEndpoint -> maximum (original), or the external seed (hybrid)
++  TVector2 minima = vertexSeed ? *vertexSeed : findMinima(hist, farEndpoint, maxima, aConfig);
++  aResult.vertexSeeded = (vertexSeed!=nullptr);
+ 
+   auto updatedPoints = fitAlphaEnd4(hist, farEndpoint, minima, aResult.chi2pdof, aResult.fitStatus, aConfig);
+   TVector2 vertex   = std::get<0>(updatedPoints);
+diff --git a/Reconstruction/src/TrackBuilder.cpp b/Reconstruction/src/TrackBuilder.cpp
+index 8cf1721..cf4fef4 100644
+--- a/Reconstruction/src/TrackBuilder.cpp
++++ b/Reconstruction/src/TrackBuilder.cpp
+@@ -100,9 +100,10 @@ TrackBuilder::TrackBuilder(boost::property_tree::ptree& myConfig) {
+     }
+   }
+ 
+-  // reconstruction algorithm: "standard" (this class) or "shu" (shuAnalysis pipeline, ShuPipeline.h)
++  // reconstruction algorithm: "standard" (this class), "shu" (shuAnalysis pipeline, ShuPipeline.h)
++  // or "hybrid" (standard vertex + shuAnalysis arms)
+   myAlgorithm = myConfig.get<std::string>("reconstruction.algorithm", "standard");
+-  if(myAlgorithm=="shu"){
++  if(myAlgorithm=="shu" || myAlgorithm=="hybrid"){
+     shu::ShuConfig aShuConfig;
+     try {
+       aShuConfig = shu::ShuConfig::fromJsonFile(myConfig.get<std::string>("reconstruction.shuConfigFile", ""));
+@@ -111,13 +112,15 @@ TrackBuilder::TrackBuilder(boost::property_tree::ptree& myConfig) {
+       exit(1);
+     }
+     myShuPipeline = std::make_shared<shu::ShuPipeline>(aShuConfig);
+-    std::cout<<KBLU<<"TrackBuilder: shuAnalysis reconstruction (version 2), TRandom3 seed: "<<RST
++    std::cout<<KBLU<<"TrackBuilder: "<<(myAlgorithm=="hybrid" ? "hybrid reconstruction (TPCReco vertex + shuAnalysis arms)"
++                                                                  : "shuAnalysis reconstruction (version 2)")
++             <<", TRandom3 seed: "<<RST
+              <<myShuPipeline->getSeed()<<KBLU<<", parameters:"<<RST<<std::endl;
+     aShuConfig.print(std::cout);
+   }
+   else if(myAlgorithm!="standard"){
+     std::cerr<<KRED<<"TrackBuilder: unknown reconstruction.algorithm: "<<RST<<myAlgorithm
+-             <<KRED<<" (allowed: standard, shu)"<<RST<<std::endl;
++             <<KRED<<" (allowed: standard, shu, hybrid)"<<RST<<std::endl;
+     exit(1);
+   }
+ }
+@@ -283,8 +286,9 @@ void TrackBuilder::setEvent(std::shared_ptr<EventTPC> aEvent){
+ /////////////////////////////////////////////////////////
+ void TrackBuilder::reconstruct(){
+ 
+-  if(myShuPipeline){ // reconstruction.algorithm = shu
+-    reconstructShu();
++  if(myShuPipeline){ // reconstruction.algorithm = shu or hybrid
++    if(isHybridAlgorithm()) reconstructHybrid();
++    else reconstructShu();
+     return;
+   }
+   mydEdxHisto = TH1F();
+@@ -339,7 +343,33 @@ void TrackBuilder::reconstruct(){
+ }
+ /////////////////////////////////////////////////////////
+ /////////////////////////////////////////////////////////
+-void TrackBuilder::reconstructShu(){
++void TrackBuilder::reconstructHybrid(){
++
++  // 1) standard TPCReco reconstruction, as in reconstruct(): rec hits, straight 3D line, dE/dx hypothesis fit
++  mydEdxHisto = TH1F();
++  hTimeProjection.Reset();
++  for(int iDir=definitions::projection_type::DIR_U;iDir<=definitions::projection_type::DIR_W;++iDir) makeRecHits(iDir);
++  myTrack3DSeed = buildSegment3D();
++  Track3D aTrackCandidate;
++  aTrackCandidate.addSegment(myTrack3DSeed);
++  aTrackCandidate = fitTrack3D(aTrackCandidate);
++  myProfileBuilder.fill(aTrackCandidate);
++  if(aTrackCandidate.getLength()>minTkLenghtWithHypothesis) aTrackCandidate = fitEventHypothesis(aTrackCandidate);
++  myHybridTPCRecoTrack = aTrackCandidate;
++
++  // vertex: start of the ALPHA segment of a 2-prong (alpha + carbon) hypothesis fit
++  const auto & segments = aTrackCandidate.getSegments();
++  const bool hasVertex = segments.size()==2 && segments.front().getPID()==pid_type::ALPHA;
++  const TVector3 vertex = hasVertex ? segments.front().getStart() : TVector3();
++  if(hasVertex) std::cout<<KBLU<<"Hybrid: TPCReco vertex "<<RST<<"("<<vertex.X()<<", "<<vertex.Y()<<", "<<vertex.Z()<<") mm"<<std::endl;
++  else std::cout<<KRED<<"Hybrid: no 2-prong TPCReco fit, shuAnalysis vertex used"<<RST<<std::endl;
++
++  // 2) shuAnalysis arms from this vertex
++  reconstructShu(hasVertex ? &vertex : nullptr);
++}
++/////////////////////////////////////////////////////////
++/////////////////////////////////////////////////////////
++void TrackBuilder::reconstructShu(const TVector3 * externalVertex){
+ 
+   mydEdxHisto = TH1F();
+   myClickeddEdx = ClickeddEdx();
+@@ -348,7 +378,7 @@ void TrackBuilder::reconstructShu(){
+   hTimeProjection.Reset();
+ 
+   // shuAnalysis: denoising, 2D reconstruction, 3D geometry (MODULES 1-3)
+-  const shu::ShuEventResult & aResult = myShuPipeline->reconstruct(*myEventPtr);
++  const shu::ShuEventResult & aResult = myShuPipeline->reconstruct(*myEventPtr, externalVertex);
+ 
+   // rec hits = shuAnalysis clean clusters: shown by the GUIs, used for the TPCReco quantities
+   for(int iDir=definitions::projection_type::DIR_U;iDir<=definitions::projection_type::DIR_W;++iDir){
+@@ -364,7 +394,7 @@ void TrackBuilder::reconstructShu(){
+     const shu::TPCRecoCompatConfig & compat = myShuPipeline->getConfig().tpcreco;
+     // TPCReco dE/dx fit of this 2-prong track, vertex constrained to the shuAnalysis vertex; the
+     // shuAnalysis geometry is NOT changed, only the fit loss and the diffusion are stored
+-    if(compat.dEdxFit && fitClickedTwoProngdEdx("shuAnalysis 2-prong")!=pid_type::UNKNOWN){
++    if(compat.dEdxFit && fitClickedTwoProngdEdx(isHybridAlgorithm() ? "hybrid 2-prong" : "shuAnalysis 2-prong")!=pid_type::UNKNOWN){
+       const HypothesisFit aFit = getHypothesisFit();
+       myFittedTrack.setHypothesisFitLoss(aFit.loss);
+       for(auto & aSegment: myFittedTrack.getSegments()) aSegment.setDiffusion(aFit.diffusion);
+@@ -384,7 +414,7 @@ void TrackBuilder::reconstructShu(){
+       }
+     }
+   }
+-  std::cout<<KBLU<<"Reconstructed track (shuAnalysis): "<<RST<<std::endl;
++  std::cout<<KBLU<<"Reconstructed track ("<<(isHybridAlgorithm() ? "hybrid" : "shuAnalysis")<<"): "<<RST<<std::endl;
+   std::cout<<myEventPtr->GetEventInfo()<<std::endl;
+   if(aResult.skipped) std::cout<<KRED<<"shuAnalysis: no charge island in at least one plane - event skipped"<<RST<<std::endl;
+   else std::cout<<myFittedTrack<<std::endl;
+diff --git a/Utilities/config/allowedOptions.json b/Utilities/config/allowedOptions.json
+index 8c64aac..cffa0dc 100644
+--- a/Utilities/config/allowedOptions.json
++++ b/Utilities/config/allowedOptions.json
+@@ -560,13 +560,13 @@
+         "group":"reconstruction",
+         "type" : "string",
+         "defaultValue" : "standard",
+-        "description" : "Reconstruction algorithm of the TrackBuilder (tpcReco, tpcWebGUI, tpcGUI): standard = TPCReco reconstruction, shu = shuAnalysis pipeline (denoising 2.8 sigma + islands, 2D fits per plane, 3D from the best plane pair), parameters in shuConfigFile.\nType: string"
++        "description" : "Reconstruction algorithm of the TrackBuilder (tpcReco, tpcWebGUI, tpcGUI): standard = TPCReco reconstruction, shu = shuAnalysis pipeline (denoising 2.8 sigma + islands, 2D fits per plane, 3D from the best plane pair), hybrid = vertex from the standard reconstruction (dE/dx hypothesis fit) + alpha and carbon arms from the shuAnalysis pipeline; shu/hybrid parameters in shuConfigFile.\nType: string"
+     },
+     "shuConfigFile":{
+         "group":"reconstruction",
+         "type" : "string",
+         "defaultValue" : "",
+-        "description" : "JSON file with the parameters of the shuAnalysis reconstruction (algorithm=shu), e.g. shuAnalysis_config.json in the resources directory. Empty: the constants of the original shuAnalysis program.\nType: string"
++        "description" : "JSON file with the parameters of the shuAnalysis reconstruction (algorithm=shu or hybrid), e.g. shuAnalysis_config.json in the resources directory. Empty: the constants of the original shuAnalysis program.\nType: string"
+     },
+     "inputDim":{
+         "group":"reconstruction",
+diff --git a/WebServerClient/src/WebGUIController.cpp b/WebServerClient/src/WebGUIController.cpp
+index 2e9a71b..af68d6a 100644
+--- a/WebServerClient/src/WebGUIController.cpp
++++ b/WebServerClient/src/WebGUIController.cpp
+@@ -1461,6 +1461,10 @@ std::string WebGUIController::makeRecoText(const Track3D * aTrack) const {
+     const shu::Event3D & aEvent3D = shuResult->event3D;
+     out<<KBLU<<"shuAnalysis: "<<RST<<"plane pair "<<shu::planePairName(aEvent3D.selectedPair)
+        <<(aEvent3D.isFlipped ? ", alpha and carbon end swapped (isFlipped)" : "")<<std::endl;
++    if(aTrackBuilder->isHybridAlgorithm()){
++      out<<KBLU<<"hybrid: "<<RST<<(shuResult->vertexSource==1 ? "vertex from the TPCReco dE/dx fit, arms from shuAnalysis"
++                                                              : "no 2-prong TPCReco fit, shuAnalysis vertex")<<std::endl;
++    }
+     out<<KBLU<<"shuAnalysis chi2/ndf U, V, W: "<<RST
+        <<format("%.2f", shuResult->planes[0].chi2pdof)<<", "<<format("%.2f", shuResult->planes[1].chi2pdof)<<", "
+        <<format("%.2f", shuResult->planes[2].chi2pdof)<<std::endl;
+diff --git a/resources/shuAnalysis_config.json b/resources/shuAnalysis_config.json
+index 8ee3bce..adb4212 100644
+--- a/resources/shuAnalysis_config.json
++++ b/resources/shuAnalysis_config.json
+@@ -27,6 +27,11 @@
+     "_comment": "MODULE 3. swapIfCarbonLonger: swap alpha and carbon end when the carbon end is farther from the vertex (isFlipped)",
+     "swapIfCarbonLonger": true
+   },
++  "hybrid": {
++    "_comment": "reconstruction.algorithm = hybrid only. vertex3D: tpcreco = 3D vertex of the TPCReco dE/dx fit, shu = shuAnalysis 3D vertex from the seeded 2D fits; seed2DFits: start the 2D alpha-side line fits of each plane at the projected TPCReco vertex instead of the charge-gradient candidate",
++    "vertex3D": "tpcreco",
++    "seed2DFits": true
++  },
+   "random": {
+     "_comment": "seed of TRandom3 for the dithering: 0 = time(NULL) (original). perEventSeed: reseed from (seed, runId, eventId) for every event (reproducible in any order, e.g. tpcWebGUI; use with seed > 0)",
+     "seed": 0,
+diff --git a/resources/shuAnalysis_config_reproducible.json b/resources/shuAnalysis_config_reproducible.json
+index 9fc2eee..f9ff014 100644
+--- a/resources/shuAnalysis_config_reproducible.json
++++ b/resources/shuAnalysis_config_reproducible.json
+@@ -27,6 +27,11 @@
+     "_comment": "MODULE 3. swapIfCarbonLonger: swap alpha and carbon end when the carbon end is farther from the vertex (isFlipped)",
+     "swapIfCarbonLonger": true
+   },
++  "hybrid": {
++    "_comment": "reconstruction.algorithm = hybrid only. vertex3D: tpcreco = 3D vertex of the TPCReco dE/dx fit, shu = shuAnalysis 3D vertex from the seeded 2D fits; seed2DFits: start the 2D alpha-side line fits of each plane at the projected TPCReco vertex instead of the charge-gradient candidate",
++    "vertex3D": "tpcreco",
++    "seed2DFits": true
++  },
+   "random": {
+     "_comment": "seed of TRandom3 for the dithering: 0 = time(NULL) (original). perEventSeed: reseed from (seed, runId, eventId) for every event (reproducible in any order, e.g. tpcWebGUI; use with seed > 0)",
+     "seed": 12345,

@@ -56,6 +56,16 @@ struct Geometry3DConfig {
   bool swapIfCarbonLonger{true};          ///< isFlipped: swap alpha and carbon end if |C-V| > |A-V| (original: yes)
 };
 
+/// reconstruction.algorithm = hybrid: TPCReco vertex + shuAnalysis arms
+struct HybridConfig {
+  /// 3D vertex of the event: "tpcreco" = vertex of the TPCReco dE/dx fit (start of its ALPHA segment);
+  /// "shu" = the shuAnalysis 3D vertex built from the 2D fits seeded by the projected TPCReco vertex
+  std::string vertex3D{"tpcreco"};
+  /// seed the 2D fits of each plane with the projected TPCReco vertex instead of the charge-gradient
+  /// vertex candidate of findMinima() (the alpha-side line fit then starts at the TPCReco vertex)
+  bool seed2DFits{true};
+};
+
 /// random numbers of the dithering
 struct RandomConfig {
   unsigned int seed{0};                   ///< TRandom3 seed; 0 = time(NULL) (original behaviour)
@@ -99,6 +109,7 @@ struct ShuConfig {
   DenoisingConfig denoising;
   Track2DConfig track2D;
   Geometry3DConfig geometry3D;
+  HybridConfig hybrid;
   RandomConfig random;
   TriggerConfig trigger;
   TPCRecoCompatConfig tpcreco;

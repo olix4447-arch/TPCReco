@@ -560,13 +560,13 @@
         "group":"reconstruction",
         "type" : "string",
         "defaultValue" : "standard",
-        "description" : "Reconstruction algorithm of the TrackBuilder (tpcReco, tpcWebGUI, tpcGUI): standard = TPCReco reconstruction, shu = shuAnalysis pipeline (denoising 2.8 sigma + islands, 2D fits per plane, 3D from the best plane pair), parameters in shuConfigFile.\nType: string"
+        "description" : "Reconstruction algorithm of the TrackBuilder (tpcReco, tpcWebGUI, tpcGUI): standard = TPCReco reconstruction, shu = shuAnalysis pipeline (denoising 2.8 sigma + islands, 2D fits per plane, 3D from the best plane pair), hybrid = vertex from the standard reconstruction (dE/dx hypothesis fit) + alpha and carbon arms from the shuAnalysis pipeline; shu/hybrid parameters in shuConfigFile.\nType: string"
     },
     "shuConfigFile":{
         "group":"reconstruction",
         "type" : "string",
         "defaultValue" : "",
-        "description" : "JSON file with the parameters of the shuAnalysis reconstruction (algorithm=shu), e.g. shuAnalysis_config.json in the resources directory. Empty: the constants of the original shuAnalysis program.\nType: string"
+        "description" : "JSON file with the parameters of the shuAnalysis reconstruction (algorithm=shu or hybrid), e.g. shuAnalysis_config.json in the resources directory. Empty: the constants of the original shuAnalysis program.\nType: string"
     },
     "inputDim":{
         "group":"reconstruction",

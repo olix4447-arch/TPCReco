@@ -2,6 +2,7 @@
 // shuAnalysis (version 2) - MODULE 1: denoising and 2D clustering (see ShuDenoising.h)
 ////////////////////////////////////////////////////////////////////////////////
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <iostream>
 
@@ -11,6 +12,11 @@
 
 namespace shu {
 
+////////////////////////////////////////////////////////////////////////////////
+std::string uniqueProjectionName(const char * tag){
+  static std::atomic<unsigned long> counter{0};
+  return std::string("shu_")+tag+"_"+std::to_string(counter++);
+}
 ////////////////////////////////////////////////////////////////////////////////
 void applyThreshold(TH2D & hist, const DenoisingConfig & aConfig){
 
@@ -176,9 +182,10 @@ double getMaxCharge_time(const PlaneHistos & histos){
 
   NoAddDirectoryScope noDirectory;
   // charge per time bin of each plane
-  std::unique_ptr<TH1D> projU(histos[0]->ProjectionX());
-  std::unique_ptr<TH1D> projV(histos[1]->ProjectionX());
-  std::unique_ptr<TH1D> projW(histos[2]->ProjectionX());
+  // unique names: never reuse (and then delete) an existing "<histo>_px" object, see uniqueProjectionName()
+  std::unique_ptr<TH1D> projU(histos[0]->ProjectionX(uniqueProjectionName("pxU").c_str()));
+  std::unique_ptr<TH1D> projV(histos[1]->ProjectionX(uniqueProjectionName("pxV").c_str()));
+  std::unique_ptr<TH1D> projW(histos[2]->ProjectionX(uniqueProjectionName("pxW").c_str()));
 
   std::unique_ptr<TH1D> sum(static_cast<TH1D*>(projU->Clone()));
   sum->Reset();
