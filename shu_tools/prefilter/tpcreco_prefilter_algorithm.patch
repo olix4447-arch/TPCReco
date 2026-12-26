@@ -1,0 +1,429 @@
+diff --git a/Reconstruction/include/TPCReco/EndpointPrefilter.h b/Reconstruction/include/TPCReco/EndpointPrefilter.h
+new file mode 100644
+index 00000000..cc7910ef
+--- /dev/null
++++ b/Reconstruction/include/TPCReco/EndpointPrefilter.h
+@@ -0,0 +1,73 @@
++#ifndef TPCRECO_RECONSTRUCTION_ENDPOINT_PREFILTER_H_
++#define TPCRECO_RECONSTRUCTION_ENDPOINT_PREFILTER_H_
++////////////////////////////////////////////////////////////////////////////////
++// Vertex-free reconstruction (reconstruction.algorithm = prefilter).
++//
++//  1. denoising of shuAnalysis (threshold mean + 2.8 sigma, largest island; ShuDenoising.h),
++//  2. the two most separated pixels of the clean cluster in U, V, W: endpoint 1 and endpoint 2,
++//  3. the plane pair whose endpoint times agree best, both pairings of the ends tried,
++//  4. 3D endpoints: strip crossing of this pair, Z = mean of the two times.
++//
++// No vertex, no line fit, no alpha / carbon assignment. The track has ONE segment of UNKNOWN PID from
++// endpoint 1 to endpoint 2; the order of the ends has no physical meaning.
++////////////////////////////////////////////////////////////////////////////////
++#include <array>
++#include <memory>
++#include <ostream>
++#include <vector>
++
++#include <TH2D.h>
++#include <TVector2.h>
++#include <TVector3.h>
++
++#include "TPCReco/ShuConfig.h"
++#include "TPCReco/ShuDenoising.h"
++#include "TPCReco/Track3D.h"
++
++class EventTPC;
++class GeometryTPC;
++
++struct EndpointResult {
++  bool processed{false};
++  bool skipped{false};                              ///< no charge island in at least one plane
++  shu::PlaneHistos clean;                           ///< clean clusters U, V, W (time [mm] x strip [mm])
++  std::array<std::array<TVector2, 2>, 3> endpoints; ///< (time, strip) [mm] of the two ends in U, V, W
++  std::array<double, 3> charge{{0, 0, 0}};          ///< charge of the clean clusters [ADC]
++  std::array<int, 3> litPixels{{0, 0, 0}};
++  double maxChargeTime{0};                          ///< maximum over time bins of the U+V+W clean charge [ADC]
++  std::array<double, 3> pairDistance{{-1, -1, -1}}; ///< [mm] UV, UW, VW: distance of the endpoint times, better pairing
++  int selectedPair{-1};                             ///< shu::PAIR_UV, PAIR_UW, PAIR_VW
++  bool endsSwapped{false};                          ///< endpoint 1 of the first plane = endpoint 2 of the second one
++  bool hasPosition{false};                          ///< the strips of the selected pair cross
++  TVector3 end1, end2;                              ///< 3D endpoints [mm]
++  double thirdPlaneResidual{-1};                    ///< [mm] 3D ends projected on the third plane vs its own ends
++  /// charge-weighted sums over all pixels, dx = distance [mm] from the endpoint 1 - endpoint 2 line of the plane
++  double sumDQdx{0}, sumDQdx2{0}, sumDQexpdx{0};    ///< dQ dx, dQ dx^2, dQ exp(dx / 1 mm)
++
++  double getTotalCharge() const { return charge[0]+charge[1]+charge[2]; }
++  double getLength() const { return (end2-end1).Mag(); }
++  TVector3 getMiddle() const { return 0.5*(end1+end2); }
++};
++
++class EndpointPrefilter {
++public:
++  explicit EndpointPrefilter(const shu::DenoisingConfig & aConfig = shu::DenoisingConfig()) : myConfig(aConfig) {}
++
++  void setGeometry(std::shared_ptr<GeometryTPC> aGeometryPtr) { myGeometryPtr = aGeometryPtr; }
++
++  const EndpointResult & reconstruct(EventTPC & aEvent);
++  const EndpointResult & getResult() const { return myResult; }
++
++  /// one segment endpoint 1 -> endpoint 2 (UNKNOWN PID); empty when there are no 3D endpoints
++  Track3D makeTrack3D(const std::vector<TH2D> & recHits) const;
++
++  static void print(std::ostream & out, const EndpointResult & aResult);
++
++private:
++  void findPosition();
++
++  shu::DenoisingConfig myConfig;
++  std::shared_ptr<GeometryTPC> myGeometryPtr;
++  EndpointResult myResult;
++};
++#endif
+diff --git a/Reconstruction/include/TPCReco/TrackBuilder.h b/Reconstruction/include/TPCReco/TrackBuilder.h
+index d88dc4e9..13a73f92 100644
+--- a/Reconstruction/include/TPCReco/TrackBuilder.h
++++ b/Reconstruction/include/TPCReco/TrackBuilder.h
+@@ -21,6 +21,7 @@
+ #include "TPCReco/GainTable.h"
+ #include "TPCReco/IonRangeCalculator.h"
+ #include "TPCReco/MLTrackBuilder.h"
++#include "TPCReco/EndpointPrefilter.h"
+ #include "TPCReco/ShuPipeline.h"
+                 
+ #include "TPCReco/EventTPC.h"
+@@ -139,6 +140,8 @@ public:
+   /// shuAnalysis pipeline and its result for the current event (nullptr with the standard algorithm)
+   const shu::ShuPipeline * getShuPipeline() const { return myShuPipeline.get(); }
+   const shu::ShuEventResult * getShuResult() const { return myShuPipeline ? &myShuPipeline->getResult() : nullptr; }
++  /// vertex-free endpoints of the current event (nullptr unless reconstruction.algorithm = prefilter)
++  const EndpointResult * getEndpointResult() const { return myEndpointPrefilter ? &myEndpointPrefilter->getResult() : nullptr; }
+ 
+ private:
+ 
+@@ -147,6 +150,10 @@ private:
+   /// shuAnalysis does not have (dE/dx fit loss and diffusion, R) are computed for this track
+   void reconstructShu(const TVector3 * externalVertex = nullptr);
+ 
++  /// reconstruct() with the prefilter algorithm: one segment between the two most separated pixels, no
++  /// vertex and no dE/dx fit; rec hits = clean clusters of the shuAnalysis denoising
++  void reconstructPrefilter();
++
+   /// reconstruct() with the hybrid algorithm: the standard reconstruction (straight 3D line + dE/dx
+   /// event hypothesis fit) gives the vertex (start of its ALPHA segment, 2-prong fits only); the
+   /// shuAnalysis pipeline then fits the alpha and carbon arms from this vertex. Without a 2-prong
+@@ -323,6 +330,7 @@ private:
+   double minTkLenghtWithHypothesis{30}; //parameter to be moved to configuration
+ 
+   std::string myAlgorithm{"standard"};             ///< reconstruction.algorithm
++  std::shared_ptr<EndpointPrefilter> myEndpointPrefilter; ///< set with reconstruction.algorithm = prefilter
+   std::shared_ptr<shu::ShuPipeline> myShuPipeline; ///< set with reconstruction.algorithm = shu or hybrid
+   Track3D myHybridTPCRecoTrack;                    ///< hybrid: standard TPCReco track of the current event
+ 
+diff --git a/Reconstruction/src/EndpointPrefilter.cpp b/Reconstruction/src/EndpointPrefilter.cpp
+new file mode 100644
+index 00000000..844dd697
+--- /dev/null
++++ b/Reconstruction/src/EndpointPrefilter.cpp
+@@ -0,0 +1,146 @@
++#include <algorithm>
++#include <cmath>
++#include <iomanip>
++
++#include "TPCReco/EndpointPrefilter.h"
++#include "TPCReco/EventTPC.h"
++#include "TPCReco/GeometryTPC.h"
++#include "TPCReco/ShuGeometry3D.h"
++#include "TPCReco/ShuTrack2D.h"
++#include "TPCReco/colorText.h"
++/////////////////////////////////////////////////////////
++/////////////////////////////////////////////////////////
++const EndpointResult & EndpointPrefilter::reconstruct(EventTPC & aEvent){
++
++  myResult = EndpointResult();
++  myResult.processed = true;
++
++  shu::NoAddDirectoryScope noDirectory;
++  const std::array<definitions::projection_type, 3> projections{{definitions::projection_type::DIR_TIME_U,
++                                                                 definitions::projection_type::DIR_TIME_V,
++                                                                 definitions::projection_type::DIR_TIME_W}};
++  shu::PlaneHistos histos; // copies: processHistograms() overwrites its input
++  for(int iDir=0;iDir<3;++iDir){
++    auto aHisto = aEvent.get2DProjection(projections[iDir], filter_type::none, scale_type::mm);
++    histos[iDir].reset(static_cast<TH2D*>(aHisto->Clone()));
++  }
++  auto denoised = shu::processHistograms(histos, myConfig);
++  myResult.clean = denoised.clean;
++  myResult.skipped = denoised.status!=0;
++  if(myResult.skipped) return myResult;
++
++  myResult.maxChargeTime = shu::getMaxCharge_time(myResult.clean);
++  for(int iDir=0;iDir<3;++iDir){
++    const TH2D & aCluster = *myResult.clean[iDir];
++    myResult.charge[iDir] = shu::getTotalCharge(aCluster);
++    myResult.litPixels[iDir] = shu::countNonZeroPixels(aCluster);
++    const auto ends = shu::findMostSeparatedPixels(aCluster);
++    myResult.endpoints[iDir] = {{ends.first, ends.second}};
++
++    const TVector2 direction = ends.second - ends.first;
++    const double norm = direction.Mod();
++    for(int iX=1;iX<=aCluster.GetNbinsX();++iX){
++      for(int iY=1;iY<=aCluster.GetNbinsY();++iY){
++        const double dQ = aCluster.GetBinContent(iX, iY);
++        if(!(dQ>0)) continue;
++        const TVector2 aPixel(aCluster.GetXaxis()->GetBinCenter(iX), aCluster.GetYaxis()->GetBinCenter(iY));
++        const double dx = norm>0 ? std::abs(direction ^ (aPixel - ends.first))/norm : 0.0;
++        myResult.sumDQdx += dQ*dx;
++        myResult.sumDQdx2 += dQ*dx*dx;
++        myResult.sumDQexpdx += dQ*std::exp(dx);
++      }
++    }
++  }
++  findPosition();
++  return myResult;
++}
++/////////////////////////////////////////////////////////
++/////////////////////////////////////////////////////////
++void EndpointPrefilter::findPosition(){
++
++  constexpr int planes[3][2] = {{0, 1}, {0, 2}, {1, 2}}; // UV, UW, VW
++  std::array<bool, 3> swapped{{false, false, false}};
++  int best = 0;
++  for(int iPair=0;iPair<3;++iPair){
++    const auto & a = myResult.endpoints[planes[iPair][0]];
++    const auto & b = myResult.endpoints[planes[iPair][1]];
++    const double direct = std::hypot(a[0].X()-b[0].X(), a[1].X()-b[1].X());
++    const double crossed = std::hypot(a[0].X()-b[1].X(), a[1].X()-b[0].X());
++    swapped[iPair] = crossed<direct;
++    myResult.pairDistance[iPair] = std::min(direct, crossed);
++    if(myResult.pairDistance[iPair]<myResult.pairDistance[best]) best = iPair;
++  }
++  myResult.selectedPair = best;
++  myResult.endsSwapped = swapped[best];
++  if(!myGeometryPtr) return;
++
++  const int planeA = planes[best][0], planeB = planes[best][1], planeC = 3-planeA-planeB;
++  std::array<TVector3, 2> ends;
++  std::array<TVector2, 2> predicted; // on the third plane
++  for(int iEnd=0;iEnd<2;++iEnd){
++    const TVector2 & a = myResult.endpoints[planeA][iEnd];
++    const TVector2 & b = myResult.endpoints[planeB][myResult.endsSwapped ? 1-iEnd : iEnd];
++    TVector2 xy;
++    if(!myGeometryPtr->GetUVWCrossPointInMM(planeA, a.Y(), planeB, b.Y(), xy)) return;
++    ends[iEnd].SetXYZ(xy.X(), xy.Y(), 0.5*(a.X()+b.X()));
++    bool isError = false;
++    predicted[iEnd].Set(ends[iEnd].Z(), myGeometryPtr->Cartesian2posUVW(xy, planeC, isError));
++  }
++  myResult.end1 = ends[0];
++  myResult.end2 = ends[1];
++  myResult.hasPosition = true;
++  const auto & c = myResult.endpoints[planeC];
++  myResult.thirdPlaneResidual = 0.5*std::min((predicted[0]-c[0]).Mod() + (predicted[1]-c[1]).Mod(),
++                                             (predicted[0]-c[1]).Mod() + (predicted[1]-c[0]).Mod());
++}
++/////////////////////////////////////////////////////////
++/////////////////////////////////////////////////////////
++Track3D EndpointPrefilter::makeTrack3D(const std::vector<TH2D> & recHits) const {
++
++  Track3D aTrack;
++  if(!myResult.hasPosition || !(myResult.getLength()>0)) return aTrack;
++  TrackSegment3D aSegment;
++  aSegment.setGeometry(myGeometryPtr);
++  aSegment.setStartEnd(myResult.end1, myResult.end2);
++  aSegment.setRecHits(recHits);
++  aSegment.setPID(pid_type::UNKNOWN);
++  aTrack.addSegment(aSegment);
++  return aTrack;
++}
++/////////////////////////////////////////////////////////
++/////////////////////////////////////////////////////////
++void EndpointPrefilter::print(std::ostream & out, const EndpointResult & aResult){
++
++  if(aResult.skipped){
++    out<<KRED<<"prefilter: no charge island in at least one plane, event skipped"<<RST<<std::endl;
++    return;
++  }
++  const auto flags = out.flags();
++  const auto precision = out.precision();
++  out<<std::fixed<<std::setprecision(1);
++  auto point = [&out](const TVector3 & p){ out<<"("<<p.X()<<", "<<p.Y()<<", "<<p.Z()<<")"<<std::endl; };
++  out<<KBLU<<"prefilter (no vertex): "<<RST<<"plane pair "<<shu::planePairName(aResult.selectedPair)
++     <<(aResult.endsSwapped ? ", ends swapped" : "")<<std::endl;
++  if(aResult.hasPosition){
++    out<<KBLU<<"Endpoint 1 [mm]: "<<RST; point(aResult.end1);
++    out<<KBLU<<"Endpoint 2 [mm]: "<<RST; point(aResult.end2);
++    out<<KBLU<<"Middle [mm]: "<<RST; point(aResult.getMiddle());
++    out<<KBLU<<"Endpoint distance 3D [mm]: "<<RST<<aResult.getLength()<<std::endl;
++    out<<KBLU<<"Third plane residual [mm]: "<<RST<<aResult.thirdPlaneResidual<<std::endl;
++  }
++  out<<KBLU<<"Endpoint time distance UV, UW, VW [mm]: "<<RST<<aResult.pairDistance[0]<<", "<<aResult.pairDistance[1]<<", "
++     <<aResult.pairDistance[2]<<std::endl;
++  const double charge = aResult.getTotalCharge();
++  out<<std::setprecision(0)<<KBLU<<"Cluster charge U, V, W, sum [ADC]: "<<RST<<aResult.charge[0]<<", "<<aResult.charge[1]<<", "
++     <<aResult.charge[2]<<", "<<charge<<std::endl;
++  out<<KBLU<<"Lit pixels U, V, W: "<<RST<<aResult.litPixels[0]<<", "<<aResult.litPixels[1]<<", "<<aResult.litPixels[2]<<std::endl;
++  if(charge>0){
++    out<<std::setprecision(2)<<KBLU<<"Sum dQ dx / Q [mm]: "<<RST<<aResult.sumDQdx/charge<<std::endl
++       <<KBLU<<"Sum dQ dx^2 / Q [mm^2]: "<<RST<<aResult.sumDQdx2/charge<<std::endl
++       <<KBLU<<"Sum dQ exp(dx/1mm) / Q: "<<RST<<aResult.sumDQexpdx/charge<<std::endl;
++  }
++  out.flags(flags);
++  out.precision(precision);
++}
++/////////////////////////////////////////////////////////
++/////////////////////////////////////////////////////////
+diff --git a/Reconstruction/src/TrackBuilder.cpp b/Reconstruction/src/TrackBuilder.cpp
+index e39462bf..9fe401b8 100644
+--- a/Reconstruction/src/TrackBuilder.cpp
++++ b/Reconstruction/src/TrackBuilder.cpp
+@@ -135,9 +135,19 @@ TrackBuilder::TrackBuilder(boost::property_tree::ptree& myConfig) {
+              <<myShuPipeline->getSeed()<<KBLU<<", parameters:"<<RST<<std::endl;
+     aShuConfig.print(std::cout);
+   }
++  else if(myAlgorithm=="prefilter"){
++    try {
++      const auto aShuConfig = shu::ShuConfig::fromJsonFile(myConfig.get<std::string>("reconstruction.shuConfigFile", ""));
++      myEndpointPrefilter = std::make_shared<EndpointPrefilter>(aShuConfig.denoising);
++    } catch (const std::exception & e) {
++      std::cerr<<KRED<<"TrackBuilder: "<<RST<<e.what()<<std::endl;
++      exit(1);
++    }
++    std::cout<<KBLU<<"TrackBuilder: "<<RST<<"prefilter (shuAnalysis denoising, two most separated pixels, no vertex)"<<std::endl;
++  }
+   else if(myAlgorithm!="standard"){
+     std::cerr<<KRED<<"TrackBuilder: unknown reconstruction.algorithm: "<<RST<<myAlgorithm
+-             <<KRED<<" (allowed: standard, shu, hybrid)"<<RST<<std::endl;
++             <<KRED<<" (allowed: standard, shu, hybrid, prefilter)"<<RST<<std::endl;
+     exit(1);
+   }
+ }
+@@ -157,6 +167,7 @@ void TrackBuilder::setGeometry(std::shared_ptr<GeometryTPC> aGeometryPtr){
+   phiPitchDirection[definitions::projection_type::DIR_V] = myGeometryPtr->GetStripPitchVector(definitions::projection_type::DIR_V).Phi();
+   phiPitchDirection[definitions::projection_type::DIR_W] = myGeometryPtr->GetStripPitchVector(definitions::projection_type::DIR_W).Phi();
+   if(myShuPipeline) myShuPipeline->setGeometry(aGeometryPtr);
++  if(myEndpointPrefilter) myEndpointPrefilter->setGeometry(aGeometryPtr);
+ }
+ /////////////////////////////////////////////////////////
+ /////////////////////////////////////////////////////////
+@@ -304,6 +315,10 @@ void TrackBuilder::setEvent(std::shared_ptr<EventTPC> aEvent){
+ /////////////////////////////////////////////////////////
+ void TrackBuilder::reconstruct(){
+ 
++  if(myEndpointPrefilter){ // reconstruction.algorithm = prefilter
++    reconstructPrefilter();
++    return;
++  }
+   if(myShuPipeline){ // reconstruction.algorithm = shu or hybrid
+     if(isHybridAlgorithm()) reconstructHybrid();
+     else reconstructShu();
+@@ -401,6 +416,27 @@ void TrackBuilder::reconstructHybrid(){
+ }
+ /////////////////////////////////////////////////////////
+ /////////////////////////////////////////////////////////
++void TrackBuilder::reconstructPrefilter(){
++
++  mydEdxHisto = TH1F();
++  myClickeddEdx = ClickeddEdx();
++  myLongestAlphaEnd = 0.0;
++  myTrack3DSeed = TrackSegment3D();
++  hTimeProjection.Reset();
++
++  const EndpointResult & aResult = myEndpointPrefilter->reconstruct(*myEventPtr);
++  for(int iDir=definitions::projection_type::DIR_U;iDir<=definitions::projection_type::DIR_W;++iDir){
++    if(aResult.clean[iDir]) myRawHits[iDir] = *aResult.clean[iDir];
++    myRecHits[iDir] = myRawHits[iDir];
++    hTimeProjection.Add(myRecHits[iDir].ProjectionX("hTimeProjection"));
++  }
++  myFittedTrack = myEndpointPrefilter->makeTrack3D(myRawHits);
++  if(!myFittedTrack.getSegments().empty()) myProfileBuilder.fill(myFittedTrack);
++  std::cout<<myEventPtr->GetEventInfo()<<std::endl;
++  EndpointPrefilter::print(std::cout, aResult);
++}
++/////////////////////////////////////////////////////////
++/////////////////////////////////////////////////////////
+ void TrackBuilder::reconstructShu(const TVector3 * externalVertex){
+ 
+   mydEdxHisto = TH1F();
+diff --git a/Utilities/config/allowedOptions.json b/Utilities/config/allowedOptions.json
+index a33f0978..7ba67d9a 100644
+--- a/Utilities/config/allowedOptions.json
++++ b/Utilities/config/allowedOptions.json
+@@ -740,7 +740,7 @@
+         "group":"reconstruction",
+         "type" : "string",
+         "defaultValue" : "standard",
+-        "description" : "Reconstruction algorithm of the TrackBuilder (tpcReco, tpcWebGUI, tpcGUI): standard = TPCReco reconstruction, shu = shuAnalysis pipeline (denoising 2.8 sigma + islands, 2D fits per plane, 3D from the best plane pair), hybrid = vertex from the standard reconstruction (dE/dx hypothesis fit) + alpha and carbon arms from the shuAnalysis pipeline; shu/hybrid parameters in shuConfigFile.\nType: string"
++        "description" : "Reconstruction algorithm of the TrackBuilder (tpcReco, tpcWebGUI, tpcGUI): standard = TPCReco reconstruction, shu = shuAnalysis pipeline (denoising 2.8 sigma + islands, 2D fits per plane, 3D from the best plane pair), hybrid = vertex from the standard reconstruction (dE/dx hypothesis fit) + alpha and carbon arms from the shuAnalysis pipeline, prefilter = shuAnalysis denoising and the two most separated pixels only (one segment endpoint 1 - endpoint 2, no vertex); shu/hybrid/prefilter parameters in shuConfigFile.\nType: string"
+     },
+     "shuConfigFile":{
+         "group":"reconstruction",
+diff --git a/WebServerClient/include/TPCReco/WebGUIController.h b/WebServerClient/include/TPCReco/WebGUIController.h
+index fe2032bc..cf131e03 100644
+--- a/WebServerClient/include/TPCReco/WebGUIController.h
++++ b/WebServerClient/include/TPCReco/WebGUIController.h
+@@ -185,6 +185,9 @@ private:
+   /// the track is the automatic reconstruction of the current event with three alphas (threeProngFit)
+   bool isAutomaticThreeProng(const Track3D & aTrack) const;
+ 
++  /// true for the automatic track of the vertex-free algorithm (reconstruction.algorithm = prefilter)
++  bool isEndpointTrack(const Track3D & aTrack) const;
++
+   EventLoop myEventLoop;            // event list (input.eventList, data sets): the arrows follow the list
+   std::string myDataSetName;        // name of the data set opened from the "Open" dialog
+   boost::property_tree::ptree myStartConfig; // configuration at start-up: data sets are applied on it
+diff --git a/WebServerClient/src/WebGUIController.cpp b/WebServerClient/src/WebGUIController.cpp
+index c5d574fd..c9b547b8 100644
+--- a/WebServerClient/src/WebGUIController.cpp
++++ b/WebServerClient/src/WebGUIController.cpp
+@@ -1137,6 +1137,8 @@ void WebGUIController::addTrackProjection(PanelOverlay & ov, int strip_dir,
+                                  rootColor(2+iSegment), 4, "dashdot"));
+     ov.markers.push_back(markers({start.X()}, {start.Y()}, "#000000", "circle", 7)); // fitted vertex / start: black dot
+     ov.markers.push_back(markers({end.X()}, {end.Y()}, "#000000", "circle", 7));
++    if(isEndpointTrack(aTrack)) // prefilter: middle of the endpoint 1 - endpoint 2 segment
++      ov.markers.push_back(markers({0.5*(start.X()+end.X())}, {0.5*(start.Y()+end.Y())}, "#ff00ff", "diamond", 9));
+     ++iSegment;
+   }
+ }
+@@ -1397,7 +1399,7 @@ std::vector<crow::json::wvalue> WebGUIController::makeWidthPanels(const Track3D
+     std::ostringstream title;
+     title<<"Width along segment "<<iSegment+1<<" ("<<enumDict::GetPidName(aSegment.getPID())<<", "
+          <<format("%.1f", aSegment.getLength())<<" mm)";
+-    aPanel["xTitle"] = "distance from the vertex [mm]";
++    aPanel["xTitle"] = isEndpointTrack(aTrack) ? "distance from endpoint 1 [mm]" : "distance from the vertex [mm]";
+     aPanel["yTitle"] = "RMS hit distance across the track [mm]";
+     PanelOverlay ov;
+     bool anyBin = false;
+@@ -1477,6 +1479,8 @@ crow::json::wvalue WebGUIController::makeXYPanel(const Track3D & aTrack) const {
+     ov.series.push_back(line({start.X(), end.X()}, {start.Y(), end.Y()}, rootColor(2+iSegment), 3));
+     ov.markers.push_back(markers({start.X()}, {start.Y()}, "#000000", "circle", 7)); // fitted vertex / start: black dot
+     ov.markers.push_back(markers({end.X()}, {end.Y()}, "#000000", "circle", 7));
++    if(isEndpointTrack(aTrack)) // prefilter: middle of the endpoint 1 - endpoint 2 segment
++      ov.markers.push_back(markers({0.5*(start.X()+end.X())}, {0.5*(start.Y()+end.Y())}, "#ff00ff", "diamond", 9));
+     ++iSegment;
+   }
+   ov.moveTo(aPanel);
+@@ -1484,6 +1488,14 @@ crow::json::wvalue WebGUIController::makeXYPanel(const Track3D & aTrack) const {
+ }
+ /////////////////////////////////////////////////////////
+ /////////////////////////////////////////////////////////
++bool WebGUIController::isEndpointTrack(const Track3D & aTrack) const {
++
++  auto aTrackBuilder = myEventSource ? myEventSource->getTrackBuilder() : nullptr;
++  const EndpointResult * aResult = aTrackBuilder ? aTrackBuilder->getEndpointResult() : nullptr;
++  return aResult && aResult->processed && &aTrack==&aTrackBuilder->getTrack3D(0);
++}
++/////////////////////////////////////////////////////////
++/////////////////////////////////////////////////////////
+ bool WebGUIController::isAutomaticThreeProng(const Track3D & aTrack) const {
+ 
+   // the automatic reconstruction of the current event with three alpha segments
+@@ -1617,6 +1629,12 @@ std::string WebGUIController::makeRecoText(const Track3D * aTrack) const {
+   auto aTrackBuilder = myEventSource->getTrackBuilder();
+   const shu::ShuEventResult * shuResult = aTrackBuilder ? aTrackBuilder->getShuResult() : nullptr;
+   const bool isShuTrack = shuResult && shuResult->processed && aTrack && aTrack==&aTrackBuilder->getTrack3D(0);
++  // vertex-free algorithm (reconstruction.algorithm = prefilter): endpoints instead of particles
++  if(aTrack && isEndpointTrack(*aTrack)){
++    EndpointPrefilter::print(out, *aTrackBuilder->getEndpointResult());
++    out<<std::endl<<myEventSource->getCurrentEvent()->GetEventInfo()<<std::endl;
++    return out.str();
++  }
+   if(!aTrack || aTrack->getSegments().empty() || aTrack->getLength()<1){
+     if(isShuTrack && shuResult->skipped) out<<KRED<<"shuAnalysis: no charge island in at least one plane, event skipped."<<RST<<std::endl;
+     out<<KRED<<"No reconstructed track."<<RST<<std::endl;

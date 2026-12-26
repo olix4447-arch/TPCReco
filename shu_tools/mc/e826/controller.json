@@ -1,0 +1,17 @@
+{
+  "input": {
+    "dataFile": "MC_E826.root",
+    "controllerConfigPath": "set_by_run_mc.json",
+    "geometryFile": "geometry_ELITPC_110mbar_1470Vdrift_25MHz.dat",
+    "resourcesPath": "./",
+    "readNEvents": 100,
+    "fromGenerator": true
+  },
+  "conditions": {
+    "pressure": 110.6,
+    "temperature": 296.65,
+    "driftV": 0.4921,
+    "samplingRate": 25.0,
+    "comment": "runs of 8.26 MeV, August 2026"
+  }
+}

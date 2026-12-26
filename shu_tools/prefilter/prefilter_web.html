@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Pre-filter event browser</title>
+<style>
+:root{color-scheme:light;--ink:#191919;--mut:#666;--grid:#e4e4e4;--blue:#257de0;--org:#f47230}
+*{box-sizing:border-box}body{margin:0;font:14px system-ui,sans-serif;color:var(--ink);background:#fff}
+header{padding:12px 20px 8px;border-bottom:1px solid var(--grid)}h1{font-size:17px;margin:0 0 8px}h2{font-size:14px;margin:0 0 6px}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}main{padding:14px 20px}
+button,select,input{font:inherit;padding:4px 8px;border:1px solid #bbb;border-radius:4px;background:#fff;color:inherit}button{cursor:pointer}button:hover{background:#f1f5fa}
+input[type=number]{width:92px}.planes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+canvas{width:100%;display:block}.low{display:grid;grid-template-columns:minmax(0,3fr) minmax(320px,2fr);gap:24px;margin-top:18px}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}td,th{padding:3px 6px;border-bottom:1px solid var(--grid);text-align:right;font-weight:400}td:first-child,th:first-child{text-align:left;color:var(--mut)}th{color:var(--mut)}
+#tip{position:fixed;pointer-events:none;background:#191919;color:#fff;padding:4px 8px;border-radius:4px;font-size:12px;display:none;white-space:pre;z-index:9}
+.mut{color:var(--mut)}#hist img{max-width:100%;display:block;margin:0 0 24px;border-bottom:1px solid var(--grid)}[hidden]{display:none!important}
+@media(max-width:900px){.planes,.low{grid-template-columns:1fr}}
+</style></head><body>
+<header><h1>@TITLE@ <span class="mut">pre-filter, no vertex</span></h1>
+<div class="row"><button id="prev" title="left arrow">&#9664; previous</button><button id="next" title="right arrow">next &#9654;</button>
+<label>event ID <input id="goto" type="number"></label>
+<label>filter <select id="fvar"></select></label><label>from <input id="fmin" type="number" step="any"></label><label>to <input id="fmax" type="number" step="any"></label>
+<button id="clear">clear filter</button><span id="count" class="mut"></span><button id="tab" style="margin-left:auto">show histograms</button></div></header>
+<main><div id="events"><div class="planes" id="planes"></div>
+<div class="low"><div><h2>All events <span class="mut">(click a point to open the event)</span></h2>
+<div class="row"><label>x <select id="xvar"></select></label><label>y <select id="yvar"></select></label><label><input type="checkbox" id="logx"> log x</label><label><input type="checkbox" id="logy"> log y</label></div>
+<canvas id="sc" style="height:400px"></canvas></div><div><h2 id="evt"></h2><table id="vals"></table><br><table id="pt"></table></div></div></div>
+<div id="hist" hidden></div></main><div id="tip"></div>
+<script>
+const $=i=>document.getElementById(i),tip=$('tip'),RAMP=['#cce3fd','#84b9f3','#338ced','#1b64be','#0e3d7e'].map(h=>[1,3,5].map(k=>parseInt(h.substr(k,2),16)));
+let S,ev,sel=[],cur=0,pts=[],request=0;
+const color=f=>{f=Math.max(0,Math.min(1,f))*4;const i=Math.min(3,Math.floor(f)),g=f-i;return 'rgb('+RAMP[i].map((a,k)=>Math.round(a+(RAMP[i+1][k]-a)*g))+')'};
+const fmt=v=>v==null?'–':Math.abs(v)>=1e5?v.toExponential(3):Math.abs(v)>=100?v.toFixed(0):v.toFixed(2);
+function ctx(c){const r=c.getBoundingClientRect(),d=devicePixelRatio||1;c.width=r.width*d;c.height=r.height*d;const g=c.getContext('2d');g.scale(d,d);g.font='12px system-ui';return[g,r.width,r.height]}
+function ticks(a,b,n){const s=(b-a)/n,p=10**Math.floor(Math.log10(s)),m=[1,2,5,10].find(k=>k*p>=s)*p,o=[];for(let v=Math.ceil(a/m)*m;v<=b+1e-9*m;v+=m)o.push(Math.abs(v)<m*1e-6?0:v);return o}
+const label=v=>Math.abs(v)>=1e5?v.toExponential(1).replace('e+','e'):String(+v.toPrecision(4));
+function axes(g,w,h,B,x0,x1,y0,y1,xl,yl,lx,ly){const X=v=>B.l+(v-x0)/(x1-x0)*(w-B.l-B.r),Y=v=>h-B.b-(v-y0)/(y1-y0)*(h-B.t-B.b);
+ g.strokeStyle='#e4e4e4';g.fillStyle='#666';g.lineWidth=1;g.textAlign='center';
+ const T=(a,b,n,l)=>l?ticks(a,b,n).filter(v=>Number.isInteger(+v.toFixed(6))||b-a<2):ticks(a,b,n);
+ for(const v of T(x0,x1,6,lx)){g.beginPath();g.moveTo(X(v),B.t);g.lineTo(X(v),h-B.b);g.stroke();g.fillText(label(lx?10**v:v),X(v),h-B.b+15)}
+ g.textAlign='right';for(const v of T(y0,y1,6,ly)){g.beginPath();g.moveTo(B.l,Y(v));g.lineTo(w-B.r,Y(v));g.stroke();g.fillText(label(ly?10**v:v),B.l-5,Y(v)+4)}
+ g.fillStyle='#191919';g.textAlign='center';g.fillText(xl,(B.l+w-B.r)/2,h-4);g.save();g.translate(12,(B.t+h-B.b)/2);g.rotate(-Math.PI/2);g.fillText(yl,0,0);g.restore();return[X,Y]}
+function showTip(e,t){tip.textContent=t;tip.style.display='block';tip.style.left=Math.min(e.clientX+14,innerWidth-190)+'px';tip.style.top=e.clientY+14+'px'}
+function drawPlane(c,p){const[g,w,h]=ctx(c),B={l:52,r:12,t:8,b:36};if(!p.t.length){g.fillText('no cluster',w/2-30,h/2);c.onmousemove=null;return}
+ const[dt,ds]=ev.step,xs=p.t,ys=p.s,pad=4;let x0=Math.min(...xs)-pad,x1=Math.max(...xs)+pad,y0=Math.min(...ys)-pad,y1=Math.max(...ys)+pad;
+ const k=Math.max((x1-x0)/(w-B.l-B.r),(y1-y0)/(h-B.t-B.b)),cx=(x0+x1)/2,cy=(y0+y1)/2;x0=cx-k*(w-B.l-B.r)/2;x1=cx+k*(w-B.l-B.r)/2;y0=cy-k*(h-B.t-B.b)/2;y1=cy+k*(h-B.t-B.b)/2;
+ const[X,Y]=axes(g,w,h,B,x0,x1,y0,y1,'time [mm]','strip '+p.name+' [mm]'),qm=Math.max(...p.q),pw=dt/k,ph=ds/k;
+ p.t.forEach((t,i)=>{g.fillStyle=color(p.q[i]/qm);g.fillRect(X(t)-pw/2,Y(p.s[i])-ph/2,pw+.4,ph+.4)});
+ const[a,b]=p.ends;g.strokeStyle='#f47230';g.lineWidth=2;g.beginPath();g.moveTo(X(a[0]),Y(a[1]));g.lineTo(X(b[0]),Y(b[1]));g.stroke();
+ [a,b].forEach((q,i)=>{g.beginPath();g.arc(X(q[0]),Y(q[1]),5,0,7);g.fillStyle='#f47230';g.fill();g.strokeStyle='#fff';g.stroke();g.fillStyle='#191919';g.font='bold 13px system-ui';g.fillText(i+1,X(q[0])+(i==(a[0]<b[0])?12:-12),Y(q[1])-8)});
+ c.onmousemove=e=>{const r=c.getBoundingClientRect(),mx=e.clientX-r.left,my=e.clientY-r.top;const i=p.t.findIndex((t,i)=>Math.abs(X(t)-mx)<=pw/2+.5&&Math.abs(Y(p.s[i])-my)<=ph/2+.5);
+  i<0?tip.style.display='none':showTip(e,`dQ ${p.q[i]} ADC\ndx ${p.dx[i]} mm\ntime ${p.t[i]}, strip ${p.s[i]} mm`)};c.onmouseleave=()=>tip.style.display='none'}
+function drawEvent(){$('planes').innerHTML=ev.planes.map((p,i)=>`<div><h2>${p.name} ${ev.pair.includes(p.name)?'<span class="mut">(selected pair)</span>':''}</h2><canvas id="p${i}" style="height:330px"></canvas></div>`).join('');
+ ev.planes.forEach((p,i)=>drawPlane($('p'+i),p));$('evt').textContent=`Event ${ev.eventID} (entry ${ev.index})${ev.skipped?' - skipped':''}`;$('goto').value=ev.eventID;
+ const e3=e=>e.every(v=>v!=null)?e.map(v=>v.toFixed(1)).join(', '):'–';
+ $('vals').innerHTML=Object.keys(S.labels).map(k=>`<tr><td>${S.labels[k]}</td><td>${fmt(S.columns[k][ev.index])}</td></tr>`).join('')+`<tr><td>selected pair${ev.swapped?' (ends swapped)':''}</td><td>${ev.pair||'–'}</td></tr>`+
+  Object.entries(ev.pairDist).map(([k,v])=>`<tr><td>time distance ${k} [mm]</td><td>${fmt(v)}</td></tr>`).join('')+ev.ends3D.map((e,i)=>`<tr><td>3D end ${i+1}: x, y, z [mm]</td><td>${e3(e)}</td></tr>`).join('');
+ $('pt').innerHTML='<tr><th>plane</th><th>charge [ADC]</th><th>pixels</th><th>2D length [mm]</th><th>Σ dQ·dx / Q [mm]</th></tr>'+ev.planes.map(p=>`<tr><td>${p.name}</td><td>${fmt(p.charge)}</td><td>${p.pixels}</td><td>${fmt(p.dist)}</td><td>${fmt(p.norm)}</td></tr>`).join('')}
+function drawScatter(){const c=$('sc'),[g,w,h]=ctx(c),lx=$('logx').checked,ly=$('logy').checked,kx=$('xvar').value,ky=$('yvar').value,U=S.columns[kx],V=S.columns[ky];
+ pts=[];for(const i of sel){const u=U[i],v=V[i];if(u==null||v==null||lx&&u<=0||ly&&v<=0)continue;pts.push([i,lx?Math.log10(u):u,ly?Math.log10(v):v])}
+ if(!pts.length){g.fillText('no events',w/2,h/2);return}
+ const R=k=>{const a=pts.map(p=>p[k]),m=Math.min(...a),M=Math.max(...a),d=(M-m)*.04||1;return[m-d,M+d]},[x0,x1]=R(1),[y0,y1]=R(2);
+ const[X,Y]=axes(g,w,h,{l:66,r:14,t:10,b:38},x0,x1,y0,y1,S.labels[kx],S.labels[ky],lx,ly);
+ for(const p of pts){p[3]=X(p[1]);p[4]=Y(p[2]);g.fillStyle='rgba(37,125,224,.45)';g.beginPath();g.arc(p[3],p[4],3,0,7);g.fill()}
+ const q=pts.find(p=>p[0]==cur);if(q){g.beginPath();g.arc(q[3],q[4],7,0,7);g.fillStyle='#f47230';g.fill();g.strokeStyle='#fff';g.lineWidth=2;g.stroke()}}
+const near=e=>{const r=$('sc').getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top;let b=null,d=144;for(const p of pts){const q=(p[3]-x)**2+(p[4]-y)**2;if(q<d){d=q;b=p}}return b};
+$('sc').onclick=e=>{const p=near(e);if(p)open_(p[0])};$('sc').onmousemove=e=>{const p=near(e);$('sc').style.cursor=p?'pointer':'';p?showTip(e,`event ${S.eventID[p[0]]}\nx ${fmt(S.columns[$('xvar').value][p[0]])}\ny ${fmt(S.columns[$('yvar').value][p[0]])}`):tip.style.display='none'};$('sc').onmouseleave=()=>tip.style.display='none';
+async function open_(i){cur=i;const n=++request,r=await fetch('api/event?i='+i),d=await r.json();if(n!=request)return;ev=d;drawEvent();drawScatter();count()}
+function count(){const k=sel.indexOf(cur);$('count').textContent=`${sel.length} of ${S.eventID.length} events`+(k>=0?`, now ${k+1}.`:'')}
+function filter(){const v=S.columns[$('fvar').value],a=$('fmin').value,b=$('fmax').value;sel=S.eventID.map((_,i)=>i).filter(i=>a===''&&b===''||v[i]!=null&&(a===''||v[i]>=+a)&&(b===''||v[i]<=+b));
+ if(sel.length&&!sel.includes(cur))open_(sel[0]);else{drawScatter();count()}}
+function step(d){if(!sel.length)return;const k=sel.indexOf(cur);open_(sel[k<0?0:(k+d+sel.length)%sel.length])}
+$('prev').onclick=()=>step(-1);$('next').onclick=()=>step(1);onkeydown=e=>{if(/INPUT|SELECT/.test(e.target.tagName)||$('events').hidden)return;if(e.key=='ArrowLeft')step(-1);if(e.key=='ArrowRight')step(1)};
+$('goto').onchange=e=>{const i=S.eventID.indexOf(+e.target.value);i<0?$('count').textContent='no event '+e.target.value+' in this chunk':open_(i)};
+for(const i of['fvar','fmin','fmax'])$(i).onchange=filter;$('clear').onclick=()=>{$('fmin').value=$('fmax').value='';filter()};for(const i of['xvar','yvar','logx','logy'])$(i).onchange=drawScatter;
+function drawFigures(k){$('hist').innerHTML=['lin','log'].map(x=>`<button ${x==k?'disabled':''} onclick="drawFigures('${x}')">${x=='lin'?'linear scale':'log scale'}</button> `).join('')+S.png.filter(f=>f.startsWith(k+'/')).map(f=>`<img src="png/${f}" alt="${f}">`).join('')}
+$('tab').onclick=()=>{const h=$('hist').hidden;$('hist').hidden=!h;$('events').hidden=h;$('tab').textContent=h?'show events':'show histograms';if(h)drawFigures('lin');if(!h){drawEvent();drawScatter()}};
+onresize=()=>{if(ev&&!$('events').hidden){drawEvent();drawScatter()}};
+fetch('api/summary').then(r=>r.json()).then(d=>{S=d;for(const i of['fvar','xvar','yvar'])$(i).innerHTML=Object.entries(S.labels).map(([k,v])=>`<option value="${k}">${v}</option>`).join('');$('yvar').value='energy';sel=S.eventID.map((_,i)=>i);
+ const h=+location.hash.slice(1),i=S.eventID.indexOf(h);open_(i<0?0:i)}).catch(e=>{$('count').textContent='cannot load the data: '+e});
+</script></body></html>

@@ -1,0 +1,175 @@
+{
+  "EnableTiming": false,
+  "ModuleSequence": [
+    "Generator",
+    "ToyIonizationSimulator",
+    "TriggerSimulator",
+    "TrackTruncator",
+    "TPCDigitizerSRC",
+    "Track3DBuilder",
+    "EventFileExporter"
+  ],
+  "GeometryConfig": "/home/jovyan/HIgS_analysis/TPCReco_develAK/build/resources/geometry_ELITPC_110mbar_1470Vdrift_25MHz.dat",
+  "ModuleConfiguration": {
+    "Generator": {
+      "Verbosity": 0,
+      "EventGenerator": {
+        "RandomSeed": 3003,
+        "Beam": {
+          "BeamGeometry": {
+            "EulerAnglesNominal": {
+              "phi": "-M_PI/2",
+              "theta": "M_PI/2",
+              "psi": 0.0
+            },
+            "EulerAnglesActual": {
+              "phi": 0.0,
+              "theta": 0.0,
+              "psi": 0.0
+            },
+            "BeamPosition": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            }
+          },
+          "GammaEnergy": {
+            "distribution": "EProviderGaus",
+            "parameters": {
+              "meanE": 9.84,
+              "sigmaE": 0.15
+            }
+          }
+        },
+        "Vertex": {
+          "VertexTransverse": {
+            "distribution": "XYProviderGaussTail",
+            "parameters": {
+              "meanX": 0.0,
+              "meanY": 0.0,
+              "flatR": 4.0,
+              "sigma": 1.0
+            }
+          },
+          "VertexLongitudinal": {
+            "distribution": "ZProviderUniform",
+            "parameters": {
+              "minZ": -100,
+              "maxZ": 100
+            }
+          }
+        },
+        "Reactions": [
+          {
+            "type": "TwoProng",
+            "branchingRatio": 0.44,
+            "tag": "C12_ALPHA",
+            "target": "OXYGEN_16",
+            "FirstProduct": "ALPHA",
+            "SecondProduct": "CARBON_12",
+            "Theta": {
+              "distribution": "AngleProviderCosIso",
+              "parameters": {
+                "minCos": -1.0,
+                "maxCos": 1.0
+              }
+            },
+            "Phi": {
+              "distribution": "AngleProviderPhi",
+              "parameters": {
+                "polDegree": 0,
+                "polAngle": 0
+              }
+            }
+          },
+          {
+            "type": "ThreeProngIntermediate",
+            "branchingRatio": 0.56,
+            "tag": "THREE_ALPHA_BE",
+            "Theta1": {
+              "distribution": "AngleProviderCosIso",
+              "parameters": {
+                "minCos": -1.0,
+                "maxCos": 1.0
+              }
+            },
+            "Phi1": {
+              "distribution": "AngleProviderPhi",
+              "parameters": {
+                "polDegree": 0,
+                "polAngle": 0
+              }
+            },
+            "Theta2": {
+              "distribution": "AngleProviderCosIso",
+              "parameters": {
+                "minCos": -1.0,
+                "maxCos": 1.0
+              }
+            },
+            "Phi2": {
+              "distribution": "AngleProviderPhi",
+              "parameters": {
+                "polDegree": 0,
+                "polAngle": 0
+              }
+            },
+            "IntermediateStates": [
+              {
+                "mass": 7456.8945,
+                "width": 5.57e-06,
+                "branchingRatio": 1
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "ToyIonizationSimulator": {
+      "Temperature": 296.45,
+      "Pressure": 0.111,
+      "PointsPerMm": 10.0
+    },
+    "TriggerSimulator": {
+      "TriggerArrival": 0.1
+    },
+    "TrackTruncator": {
+      "IncludeElectronicsRange": true
+    },
+    "TPCDigitizerSRC": {
+      "StripResponsePath": "/home/jovyan/HIgS_analysis/TPCReco_develAK/build/MonteCarlo/Modules/StripResponseModel/",
+      "sigmaXY": 0.5,
+      "sigmaZ": 0.8,
+      "MeVToChargeScale": 100000,
+      "th2PolyPartitionX": 60,
+      "th2PolyPartitionY": 40,
+      "peakingTime": 232,
+      "nStrips": 7,
+      "nCells": 50,
+      "nPads": 14,
+      "driftDiffusionT": 0.26,
+      "driftDiffusionL": 0.26,
+      "driftSubCharges": 10
+    },
+    "Track3DBuilder": {
+      "simRecoHitFilter": {
+        "recoClusterType": "fraction",
+        "recoClusterThreshold": 35.0,
+        "recoClusterConstantFractionThreshold": 0.1,
+        "recoClusterDeltaStrips": 2,
+        "recoClusterDeltaTimeCells": 5
+      }
+    },
+    "EventFileExporter": {
+      "FileName": "MC_mixed.root",
+      "EnabledBranches": [
+        "SimEvent",
+        "PEventTPC",
+        "Track3D"
+      ],
+      "DisabledBranches": [
+        "TPCData.myChargeArray*"
+      ]
+    }
+  }
+}

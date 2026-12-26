@@ -1,0 +1,13 @@
+{
+  "input": {
+    "geometryFile": "geometry_ELITPC_110mbar_1470Vdrift_25MHz.dat"
+  },
+  "conditions": {
+    "pressure": 110.8,
+    "samplingRate": 25.0,
+    "temperature": 296.55
+  },
+  "beamParameters": {
+    "energy": 8.26
+  }
+}
