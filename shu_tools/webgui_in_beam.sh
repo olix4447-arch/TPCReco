@@ -1,6 +1,6 @@
 #!/bin/bash
 # webgui_in_beam.sh [ALGORITHM...] - tpcWebGUI with the 17 659 in_beam events of 8.26 MeV, one server per algorithm (default: all three)
-#   tpcReco    port 8081  standard reconstruction, TPCReco_merge_AK (build_merge_geant)
+#   tpcReco    port 8081  standard reconstruction with stronger cleaning (CLEAN below), TPCReco_merge_AK (build_merge_geant)
 #   shu        port 8082  shuAnalysis from the same program as tpcReco (identical to TPCReco_develAK, newer display), 2.8 sigma, fixed seed per event
 #   prefilter  port 8086  two most separated pixels, no vertex, TPCReco_prefilter (build_prefilter), 2.6 sigma as in the analysis
 # All three open the same event list, so the same number in the List box is the same event. Stop: ./05_webgui_stop.sh -p PORT
@@ -33,9 +33,12 @@ else: sys.exit("%s does not answer" % sys.argv[3])
 r = json.load(u.urlopen(u.Request(b + "command", json.dumps(dict(cmd="openDataSet", path=sys.argv[2])).encode(), {"Content-Type": "application/json"}), timeout=90)); print(sys.argv[3], "port", sys.argv[1], "data set ok:", r.get("ok"), r.get("error", ""), "browser: %sproxy/%s/" % (os.environ.get("JUPYTERHUB_SERVICE_PREFIX", "/"), sys.argv[1])); sys.exit(0 if r.get("ok") else 1)
 P
 }
+# stronger cleaning for tpcReco: with the default settings the line fit follows the crosstalk band (same time, many strips); 252 events of two runs,
+# end of the track > 10 mm off: 17% -> 6%
+CLEAN=(--hitFilter.recoClusterThreshold 100 --hitFilter.recoClusterDeltaStrips 1 --hitFilter.recoClusterDeltaTimeCells 3 --reconstruction.cleanClusterThreshold 0.3 --reconstruction.cleanClusterEmptyBinThreshold 100)
 [ $# -gt 0 ] || set -- tpcReco shu prefilter
 P=(); for a in "$@"; do case $a in
-    tpcReco) start tpcReco 8081 "$B/build_merge_geant/bin" "$B/build_merge_geant/home" --reconstruction.algorithm standard & ;;
+    tpcReco) start tpcReco 8081 "$B/build_merge_geant/bin" "$B/build_merge_geant/home" --reconstruction.algorithm standard "${CLEAN[@]}" & ;;
     shu) start shu 8082 "$B/build_merge_geant/bin" "$B/build_merge_geant/home" --reconstruction.algorithm shu --reconstruction.shuConfigFile shuAnalysis_config_reproducible.json & ;;
     prefilter) start prefilter 8086 "$B/build_prefilter/bin" "$B/build_prefilter/home" --reconstruction.algorithm prefilter --reconstruction.shuConfigFile "$B/shu_tools/prefilter/shuAnalysis_config_nSigma2.6.json" & ;;
     *) die "unknown algorithm $a" ;; esac; P+=($!); done
