@@ -21,6 +21,7 @@
 #include "TPCReco/GainTable.h"
 #include "TPCReco/IonRangeCalculator.h"
 #include "TPCReco/MLTrackBuilder.h"
+#include "TPCReco/EndpointPrefilter.h"
 #include "TPCReco/ShuPipeline.h"
                 
 #include "TPCReco/EventTPC.h"
@@ -139,6 +140,8 @@ public:
   /// shuAnalysis pipeline and its result for the current event (nullptr with the standard algorithm)
   const shu::ShuPipeline * getShuPipeline() const { return myShuPipeline.get(); }
   const shu::ShuEventResult * getShuResult() const { return myShuPipeline ? &myShuPipeline->getResult() : nullptr; }
+  /// vertex-free endpoints of the current event (nullptr unless reconstruction.algorithm = prefilter)
+  const EndpointResult * getEndpointResult() const { return myEndpointPrefilter ? &myEndpointPrefilter->getResult() : nullptr; }
 
 private:
 
@@ -146,6 +149,10 @@ private:
   /// shuAnalysis 3D points, rec hits = shuAnalysis clean clusters; the TPCReco quantities that
   /// shuAnalysis does not have (dE/dx fit loss and diffusion, R) are computed for this track
   void reconstructShu(const TVector3 * externalVertex = nullptr);
+
+  /// reconstruct() with the prefilter algorithm: one segment between the two most separated pixels, no
+  /// vertex and no dE/dx fit; rec hits = clean clusters of the shuAnalysis denoising
+  void reconstructPrefilter();
 
   /// reconstruct() with the hybrid algorithm: the standard reconstruction (straight 3D line + dE/dx
   /// event hypothesis fit) gives the vertex (start of its ALPHA segment, 2-prong fits only); the
@@ -323,6 +330,7 @@ private:
   double minTkLenghtWithHypothesis{30}; //parameter to be moved to configuration
 
   std::string myAlgorithm{"standard"};             ///< reconstruction.algorithm
+  std::shared_ptr<EndpointPrefilter> myEndpointPrefilter; ///< set with reconstruction.algorithm = prefilter
   std::shared_ptr<shu::ShuPipeline> myShuPipeline; ///< set with reconstruction.algorithm = shu or hybrid
   Track3D myHybridTPCRecoTrack;                    ///< hybrid: standard TPCReco track of the current event
 

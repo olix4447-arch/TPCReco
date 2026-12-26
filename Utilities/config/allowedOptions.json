@@ -740,7 +740,7 @@
         "group":"reconstruction",
         "type" : "string",
         "defaultValue" : "standard",
-        "description" : "Reconstruction algorithm of the TrackBuilder (tpcReco, tpcWebGUI, tpcGUI): standard = TPCReco reconstruction, shu = shuAnalysis pipeline (denoising 2.8 sigma + islands, 2D fits per plane, 3D from the best plane pair), hybrid = vertex from the standard reconstruction (dE/dx hypothesis fit) + alpha and carbon arms from the shuAnalysis pipeline; shu/hybrid parameters in shuConfigFile.\nType: string"
+        "description" : "Reconstruction algorithm of the TrackBuilder (tpcReco, tpcWebGUI, tpcGUI): standard = TPCReco reconstruction, shu = shuAnalysis pipeline (denoising 2.8 sigma + islands, 2D fits per plane, 3D from the best plane pair), hybrid = vertex from the standard reconstruction (dE/dx hypothesis fit) + alpha and carbon arms from the shuAnalysis pipeline, prefilter = shuAnalysis denoising and the two most separated pixels only (one segment endpoint 1 - endpoint 2, no vertex); shu/hybrid/prefilter parameters in shuConfigFile.\nType: string"
     },
     "shuConfigFile":{
         "group":"reconstruction",

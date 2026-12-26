@@ -1137,6 +1137,8 @@ void WebGUIController::addTrackProjection(PanelOverlay & ov, int strip_dir,
                                  rootColor(2+iSegment), 4, "dashdot"));
     ov.markers.push_back(markers({start.X()}, {start.Y()}, "#000000", "circle", 7)); // fitted vertex / start: black dot
     ov.markers.push_back(markers({end.X()}, {end.Y()}, "#000000", "circle", 7));
+    if(isEndpointTrack(aTrack)) // prefilter: middle of the endpoint 1 - endpoint 2 segment
+      ov.markers.push_back(markers({0.5*(start.X()+end.X())}, {0.5*(start.Y()+end.Y())}, "#ff00ff", "diamond", 9));
     ++iSegment;
   }
 }
@@ -1397,7 +1399,7 @@ std::vector<crow::json::wvalue> WebGUIController::makeWidthPanels(const Track3D 
     std::ostringstream title;
     title<<"Width along segment "<<iSegment+1<<" ("<<enumDict::GetPidName(aSegment.getPID())<<", "
          <<format("%.1f", aSegment.getLength())<<" mm)";
-    aPanel["xTitle"] = "distance from the vertex [mm]";
+    aPanel["xTitle"] = isEndpointTrack(aTrack) ? "distance from endpoint 1 [mm]" : "distance from the vertex [mm]";
     aPanel["yTitle"] = "RMS hit distance across the track [mm]";
     PanelOverlay ov;
     bool anyBin = false;
@@ -1477,10 +1479,20 @@ crow::json::wvalue WebGUIController::makeXYPanel(const Track3D & aTrack) const {
     ov.series.push_back(line({start.X(), end.X()}, {start.Y(), end.Y()}, rootColor(2+iSegment), 3));
     ov.markers.push_back(markers({start.X()}, {start.Y()}, "#000000", "circle", 7)); // fitted vertex / start: black dot
     ov.markers.push_back(markers({end.X()}, {end.Y()}, "#000000", "circle", 7));
+    if(isEndpointTrack(aTrack)) // prefilter: middle of the endpoint 1 - endpoint 2 segment
+      ov.markers.push_back(markers({0.5*(start.X()+end.X())}, {0.5*(start.Y()+end.Y())}, "#ff00ff", "diamond", 9));
     ++iSegment;
   }
   ov.moveTo(aPanel);
   return aPanel;
+}
+/////////////////////////////////////////////////////////
+/////////////////////////////////////////////////////////
+bool WebGUIController::isEndpointTrack(const Track3D & aTrack) const {
+
+  auto aTrackBuilder = myEventSource ? myEventSource->getTrackBuilder() : nullptr;
+  const EndpointResult * aResult = aTrackBuilder ? aTrackBuilder->getEndpointResult() : nullptr;
+  return aResult && aResult->processed && &aTrack==&aTrackBuilder->getTrack3D(0);
 }
 /////////////////////////////////////////////////////////
 /////////////////////////////////////////////////////////
@@ -1617,6 +1629,12 @@ std::string WebGUIController::makeRecoText(const Track3D * aTrack) const {
   auto aTrackBuilder = myEventSource->getTrackBuilder();
   const shu::ShuEventResult * shuResult = aTrackBuilder ? aTrackBuilder->getShuResult() : nullptr;
   const bool isShuTrack = shuResult && shuResult->processed && aTrack && aTrack==&aTrackBuilder->getTrack3D(0);
+  // vertex-free algorithm (reconstruction.algorithm = prefilter): endpoints instead of particles
+  if(aTrack && isEndpointTrack(*aTrack)){
+    EndpointPrefilter::print(out, *aTrackBuilder->getEndpointResult());
+    out<<std::endl<<myEventSource->getCurrentEvent()->GetEventInfo()<<std::endl;
+    return out.str();
+  }
   if(!aTrack || aTrack->getSegments().empty() || aTrack->getLength()<1){
     if(isShuTrack && shuResult->skipped) out<<KRED<<"shuAnalysis: no charge island in at least one plane, event skipped."<<RST<<std::endl;
     out<<KRED<<"No reconstructed track."<<RST<<std::endl;

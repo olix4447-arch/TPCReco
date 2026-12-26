@@ -135,9 +135,19 @@ TrackBuilder::TrackBuilder(boost::property_tree::ptree& myConfig) {
              <<myShuPipeline->getSeed()<<KBLU<<", parameters:"<<RST<<std::endl;
     aShuConfig.print(std::cout);
   }
+  else if(myAlgorithm=="prefilter"){
+    try {
+      const auto aShuConfig = shu::ShuConfig::fromJsonFile(myConfig.get<std::string>("reconstruction.shuConfigFile", ""));
+      myEndpointPrefilter = std::make_shared<EndpointPrefilter>(aShuConfig.denoising);
+    } catch (const std::exception & e) {
+      std::cerr<<KRED<<"TrackBuilder: "<<RST<<e.what()<<std::endl;
+      exit(1);
+    }
+    std::cout<<KBLU<<"TrackBuilder: "<<RST<<"prefilter (shuAnalysis denoising, two most separated pixels, no vertex)"<<std::endl;
+  }
   else if(myAlgorithm!="standard"){
     std::cerr<<KRED<<"TrackBuilder: unknown reconstruction.algorithm: "<<RST<<myAlgorithm
-             <<KRED<<" (allowed: standard, shu, hybrid)"<<RST<<std::endl;
+             <<KRED<<" (allowed: standard, shu, hybrid, prefilter)"<<RST<<std::endl;
     exit(1);
   }
 }
@@ -157,6 +167,7 @@ void TrackBuilder::setGeometry(std::shared_ptr<GeometryTPC> aGeometryPtr){
   phiPitchDirection[definitions::projection_type::DIR_V] = myGeometryPtr->GetStripPitchVector(definitions::projection_type::DIR_V).Phi();
   phiPitchDirection[definitions::projection_type::DIR_W] = myGeometryPtr->GetStripPitchVector(definitions::projection_type::DIR_W).Phi();
   if(myShuPipeline) myShuPipeline->setGeometry(aGeometryPtr);
+  if(myEndpointPrefilter) myEndpointPrefilter->setGeometry(aGeometryPtr);
 }
 /////////////////////////////////////////////////////////
 /////////////////////////////////////////////////////////
@@ -304,6 +315,10 @@ void TrackBuilder::setEvent(std::shared_ptr<EventTPC> aEvent){
 /////////////////////////////////////////////////////////
 void TrackBuilder::reconstruct(){
 
+  if(myEndpointPrefilter){ // reconstruction.algorithm = prefilter
+    reconstructPrefilter();
+    return;
+  }
   if(myShuPipeline){ // reconstruction.algorithm = shu or hybrid
     if(isHybridAlgorithm()) reconstructHybrid();
     else reconstructShu();
@@ -398,6 +413,27 @@ void TrackBuilder::reconstructHybrid(){
 
   // 2) shuAnalysis arms from this vertex
   reconstructShu(hasVertex ? &vertex : nullptr);
+}
+/////////////////////////////////////////////////////////
+/////////////////////////////////////////////////////////
+void TrackBuilder::reconstructPrefilter(){
+
+  mydEdxHisto = TH1F();
+  myClickeddEdx = ClickeddEdx();
+  myLongestAlphaEnd = 0.0;
+  myTrack3DSeed = TrackSegment3D();
+  hTimeProjection.Reset();
+
+  const EndpointResult & aResult = myEndpointPrefilter->reconstruct(*myEventPtr);
+  for(int iDir=definitions::projection_type::DIR_U;iDir<=definitions::projection_type::DIR_W;++iDir){
+    if(aResult.clean[iDir]) myRawHits[iDir] = *aResult.clean[iDir];
+    myRecHits[iDir] = myRawHits[iDir];
+    hTimeProjection.Add(myRecHits[iDir].ProjectionX("hTimeProjection"));
+  }
+  myFittedTrack = myEndpointPrefilter->makeTrack3D(myRawHits);
+  if(!myFittedTrack.getSegments().empty()) myProfileBuilder.fill(myFittedTrack);
+  std::cout<<myEventPtr->GetEventInfo()<<std::endl;
+  EndpointPrefilter::print(std::cout, aResult);
 }
 /////////////////////////////////////////////////////////
 /////////////////////////////////////////////////////////

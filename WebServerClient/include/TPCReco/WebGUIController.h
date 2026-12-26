@@ -185,6 +185,9 @@ private:
   /// the track is the automatic reconstruction of the current event with three alphas (threeProngFit)
   bool isAutomaticThreeProng(const Track3D & aTrack) const;
 
+  /// true for the automatic track of the vertex-free algorithm (reconstruction.algorithm = prefilter)
+  bool isEndpointTrack(const Track3D & aTrack) const;
+
   EventLoop myEventLoop;            // event list (input.eventList, data sets): the arrows follow the list
   std::string myDataSetName;        // name of the data set opened from the "Open" dialog
   boost::property_tree::ptree myStartConfig; // configuration at start-up: data sets are applied on it
