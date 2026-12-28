@@ -15,6 +15,9 @@ P = dict(energy=8.26, sigmaE=0.165, pressure=0.1106, temperature=296.65, flatR=3
          # narrow state of the target nucleus [MeV]: energy (0 = smooth Gaussian spectrum) and width
          resO16=0.0, resO17=0.0, resO18=0.0, res3prong=0.0, resWidth=0.005,
          # mixture of narrow states "energy:width:weight,...": run_mc.sh gives every part one state, parts are shared by weight
+         # loss of charge that grows with the charge of one strip (EnableStripSaturation of TPCNoiseSimulator, build_strip_saturation):
+         # stripQs [ADC summed over the time cells] 0 = off; stripPower 1: q = q0 / (1 + q0 / Qs); gains of the planes before the loss
+         stripQs=0.0, stripPower=1.0, stripMode="cumulative", gainU=1.0, gainV=1.0, gainW=1.0,
          statesO17="", statesO18="", nuclearStopping=0, ionModel="default", msc="Urban", noise=HOME + "shu_output/runs_E826/20260820071526/noise/noise_profile_20260820071526_C1.root",
          geometry=HOME + "build_merge_geant/resources/geometry_ELITPC_110mbar_1470Vdrift_25MHz.dat", response=HOME + "shu_output/mc/strip_response/")
 
@@ -72,6 +75,9 @@ def config(kind, full, p):
         "Track3DBuilder": {"simRecoHitFilter": {"recoClusterType": "fraction", "recoClusterThreshold": 35.0, "recoClusterConstantFractionThreshold": 0.1,
                                                 "recoClusterDeltaStrips": 2, "recoClusterDeltaTimeCells": 5}},
         "EventFileExporter": {"FileName": "MC.root", "EnabledBranches": ["SimEvent", "PEventTPC"] + (["Track3D"] if p["track3D"] else []), "DisabledBranches": ["TPCData.myChargeArray*"]}}
+    if p["stripQs"] > 0 or (p["gainU"], p["gainV"], p["gainW"]) != (1, 1, 1):      # the old builds do not know these keys
+        settings["TPCNoiseSimulator"].update({"EnableStripSaturation": p["stripQs"] > 0, "StripSaturationCharge": p["stripQs"], "StripSaturationPower": p["stripPower"],
+                                              "StripSaturationMode": p["stripMode"], "PlaneGainU": p["gainU"], "PlaneGainV": p["gainV"], "PlaneGainW": p["gainW"]})
     return {"EnableTiming": False, "ModuleSequence": modules, "GeometryConfig": p["geometry"], "ModuleConfiguration": {m: settings[m] for m in modules}}
 
 

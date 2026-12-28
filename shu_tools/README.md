@@ -7,6 +7,8 @@ Skrypty dla TPCReco `devel_AK` z patchami:
 
 Wersja 1 (`shuAnalysis`) nie jest już używana; jej skrypty usunięto.
 
+Selekcja 8,26 MeV, praca na wybranych eventach i poprawione MC: `SELECTION_8.26MeV.md`.
+
 ## Algorytmy (`--reconstruction.algorithm`)
 
 | algorytm | wierzchołek | ramiona α i C |

@@ -9,6 +9,7 @@
 # The event filter with an impossible limit only switches off the unused reconstruction of the TPCReco event source.
 # Environment: PER events per part (default 100), NSIG threshold of the pre-filter in sigma (default 2.8). Pre-filter: prefilter_scan, the same
 # numbers as prefilter (all 67 branches compared) but faster.
+# MAKE_CONFIGS another maker of the configurations, MC_BUILD another build (both for the MC v21, see ../v21).
 # The seed of part i is SEED+i (O16, O17, O18: +1000, +2000, +3000): the clean and the full sample with the same part number start from the same seed.
 HERE="$(cd "$(dirname "$0")" && pwd)"; source "${HERE}/../../shu_settings.sh"; setup_libraries; unset DISPLAY
 NEV=1500; JOBS=7; KINDS="2prong 3prong dots"; VARIANTS="clean full"; SEED=82600; OUT="${OUTDIR}/mc/E826_110"; PAR=()
@@ -20,7 +21,7 @@ MCB="${MC_BUILD:-/home/jovyan/HIgS_analysis/build_merge_geant}/bin/makeMCTrackTr
 PRE="${HERE}/../../prefilter/prefilter_scan"; NSIG="${NSIG:-2.8}"; CFG="$(readlink -f "${HERE}/tpcreco_config_mc.json")"
 [ -x "$MCB" ] || die "no $MCB"; [ -x "$PRE" ] || die "no $PRE"
 mkdir -p "$OUT/configs"; OUT="$(readlink -f "$OUT")"
-python3 "${HERE}/make_configs.py" "$OUT/configs" "${PAR[@]}" > /dev/null || die "make_configs.py"
+python3 "${MAKE_CONFIGS:-${HERE}/make_configs.py}" "$OUT/configs" "${PAR[@]}" > /dev/null || die "make_configs.py"
 PER=${PER:-100}; PARTS=$(( (NEV + PER - 1) / PER ))
 one() {   # one VARIANT KIND PART
     local d="$OUT/$1/$2" p; p=$(printf %03d "$3"); mkdir -p "$d/log"; cd "$d" || return 1

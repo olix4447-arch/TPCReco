@@ -1,0 +1,12 @@
+{
+  "default": "tpcReco",
+  "algorithms": [
+    {"name": "tpcReco", "description": "standard TPCReco reconstruction with stronger cleaning: straight 3D line and dE/dx fit, vertex for tracks > 30 mm",
+     "hitFilter": {"recoClusterThreshold": 100, "recoClusterDeltaStrips": 1, "recoClusterDeltaTimeCells": 3},
+     "reconstruction": {"algorithm": "standard", "cleanClusterThreshold": 0.3, "cleanClusterEmptyBinThreshold": 100}},
+    {"name": "shu", "description": "shuAnalysis: vertex in every plane, then 3D from the best pair of planes; 2.8 sigma, fixed seed per event",
+     "reconstruction": {"algorithm": "shu", "shuConfigFile": "shuAnalysis_config_reproducible.json"}},
+    {"name": "prefilter", "description": "two most separated pixels, no vertex; 2.6 sigma as in the event selection",
+     "reconstruction": {"algorithm": "prefilter", "shuConfigFile": "shuAnalysis_config_nSigma2.6.json"}}
+  ]
+}

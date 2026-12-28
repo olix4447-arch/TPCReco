@@ -9,11 +9,7 @@ from scipy.stats import rankdata
 R = "Σ dQ·dx / (length × Cluster total charge)  [%]"; VAR["r"] = (R, np.arange(0, 15.01, 0.2)); LEN, CH = "total length, endpointDist3D [mm]", "Cluster total charge [10⁵ ADC]"
 W0, W1 = 28, 46      # length window of 16O and 12C [mm]
 auc = lambda a, b: float((rankdata(np.concatenate([a, b]))[:len(a)].sum() - len(a) * (len(a) + 1) / 2) / (len(a) * len(b)))      # chance that a > b
-
-
-def contours(q, x, y, lim, col, lab):
-    h, ex, ey = np.histogram2d(x, y, 60, lim); h = np.pad(h, 1); h = sum(np.roll(h, (r, s), (0, 1)) for r in (-1, 0, 1) for s in (-1, 0, 1))[1:-1, 1:-1] / 9; o = np.sort(h.ravel())[::-1]
-    q.contour(0.5 * (ex[1:] + ex[:-1]), 0.5 * (ey[1:] + ey[:-1]), h.T, [o[np.searchsorted(np.cumsum(o), f * o.sum())] for f in (0.9, 0.5)], colors=col, linewidths=(1.1, 1.9)); q.plot([], [], color=col, lw=2, label=lab)
+COL["3prong"] = "#c2188f"      # 12C: magenta, the data maps are green
 
 
 if __name__ == "__main__":
@@ -32,7 +28,8 @@ if __name__ == "__main__":
             f, a = panel(2, 3, (15.5, 9))
             for q, x, lab in [(a[0], D, "data")] + [(q, S[k], "MC " + LABEL[k]) for q, k in zip(a[1:], K4)]:
                 out = image(f, q, x[u], x[v], 120, lim, log=log); N["outside"]["%s %s" % (name, lab)] = int(out); q.set_xlabel(lu); q.set_ylabel(lv); q.set_title("%s: %s events" % (lab, num(len(x[u]))) + (", %s outside the axes" % num(out) if out else ""), loc="left")
-            q = a[5]; image(f, q, D[u], D[v], 120, lim, cmap="Greys", log=log); q.set_xlabel(lu); q.set_ylabel(lv); q.set_title("data (grey) and MC contours, 50% and 90% of the events", loc="left"); [contours(q, S[k][u], S[k][v], lim, COL[k], "MC " + LABEL[k]) for k in K4]; q.legend(fontsize=8.5); f.suptitle(head, x=0.01, ha="left"); keep(f, sc, name)
+            q = a[5]; image(f, q, D[u], D[v], 120, lim, cmap=MAP_DATA, log=log); q.set_xlabel(lu); q.set_ylabel(lv); q.set_title("data and MC contours, 50% and 90% of the events", loc="left"); [mc_contours(q, S[k][u], S[k][v], lim, COL[k], "MC " + LABEL[k]) for k in K4]; q.legend(fontsize=8.5, frameon=True, facecolor="white", edgecolor="none", framealpha=.9); f.suptitle(head, x=0.01, ha="left"); keep(f, sc, name)
+            f, a = panel(1, 2, (15.5, 7.4)); contour_page(f, a, D[u], D[v], {k: (S[k][u], S[k][v]) for k in K4}, lim, COL, LABEL, log); [(q.set_xlabel(lu), q.set_ylabel(lv)) for q in a]; f.suptitle(head + "  |  contours of 50, 90, 95 and 98%", x=0.01, ha="left"); keep(f, sc, name.replace("_", "_contours_", 1))
         f, a = panel(1, 2, (15.5, 6)); w = lambda t: (t["L3"] >= W0) & (t["L3"] < W1); b = VAR["r"][1]
         for q, sel, lab in ((a[0], lambda t: slice(None), "all lengths"), (a[1], w, "only %d mm ≤ length < %d mm" % (W0, W1))):
             top = 0; ks = K4 if q is a[0] else ("O16", "3prong")
