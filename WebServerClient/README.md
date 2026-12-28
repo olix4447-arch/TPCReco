@@ -42,6 +42,7 @@ tpcWebGUI: open http://hepzc62:8080/?token=8d799db55a8afff2b638bd2a7ab63d38 in a
 | `web.accessTokenValidUntil` | (empty) | expiry of the token, local time `YYYY-MM-DDTHH:MM`; empty: no expiry |
 | `web.documentRoot` | (empty) | directory with the client files; empty: `<install prefix>/web` |
 | `web.dataSetDirs` | (empty) | directories (comma separated) with the data-set JSON files (event lists, runs) of the Open dialog |
+| `web.algorithmsFile` | (empty) | JSON file with the reconstruction algorithms to choose from in the GUI (buttons above the options, key G); the current event is reconstructed again, the data set and the event stay |
 | `web.grawDataDirs` | (empty) | data directories (comma separated) scanned for the other GRAW runs of the Open dialog; empty: `input.eventListDataPath`, or the directory above the input files |
 | `web.urlPrefix` | (empty) | URL path of the GUI, e.g. `/tpcgui` behind a reverse proxy; the URL to open is then `http://host:port/tpcgui/` |
 

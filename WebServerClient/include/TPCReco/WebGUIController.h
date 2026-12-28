@@ -102,7 +102,22 @@ private:
   /// error message when the number of GRAW files does not fit the reader (one file per AsAd or
   /// one file for all), empty otherwise
   std::string checkGrawFileCount(const std::string & files) const;
-  /// new event source for aConfig (input.dataFile set), replacing the current one on success
+  /// one entry of web.algorithmsFile: settings put on top of the configuration when it is chosen
+  struct Algorithm {
+    std::string name, description;
+    boost::property_tree::ptree settings;
+  };
+  /// reads web.algorithmsFile (no file set: no choice of the algorithm); throws on a wrong file
+  void loadAlgorithms();
+  /// puts the settings of the chosen algorithm in aConfig
+  void applyAlgorithm(boost::property_tree::ptree & aConfig) const;
+  /// another reconstruction algorithm for the current event and the next ones: only the hit filter and
+  /// the TrackBuilder are made again, the data set, the event and the display settings stay
+  std::string selectAlgorithm(const std::string & name);
+  /// hit filter and TrackBuilder made again from myConfig, the current event reconstructed again
+  void renewReconstruction();
+  /// new event source for aConfig (input.dataFile set), replacing the current one on success;
+  /// aConfig: without the settings of the chosen algorithm, they are added here
   std::string replaceEventSource(boost::property_tree::ptree & aConfig);
   /// loads event myEventList[position], opening the GRAW chunk of its run when needed;
   /// returns an error message (empty on success)
@@ -152,7 +167,10 @@ private:
   void loadMLPoints();
   std::pair<int,int> autozoomBins(const TH1 & aHisto, int iAxis) const;
 
-  boost::property_tree::ptree myConfig;
+  boost::property_tree::ptree myConfig;     // the settings in use, with those of the chosen algorithm
+  boost::property_tree::ptree myBaseConfig; // the same without the settings of the algorithm
+  std::vector<Algorithm> myAlgorithms;      // web.algorithmsFile
+  size_t myAlgorithm{0};                    // the chosen one
   int myWorkMode{0};
   std::shared_ptr<EventSourceBase> myEventSource;
   std::shared_ptr<FileOutput> myFileOutput;

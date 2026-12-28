@@ -183,6 +183,9 @@ button.conditions { background: var(--conditions); color: #fff; border-color: #1
 
 input[type=number], input[type=text] { font: inherit; padding: 3px 4px; }
 
+.algorithms { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 4px; }
+.algorithms button { padding: 6px 2px; }
+.algorithms button[aria-checked="true"] { background: #2b2b8f; border-color: #2b2b8f; color: #fff; font-weight: 600; }
 .group.options { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 8px; }
 .event-types { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 8px; }
 

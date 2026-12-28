@@ -802,6 +802,12 @@
         "defaultValue": "",
         "description": "Directories (comma separated) with the data-set JSON files of the Open dialog of tpcWebGUI. A data set: name, description, an event list (input.eventList, input.eventListDataPath) or a run (input.dataFile, e.g. made by Analysis/python/makeRunList.py), and its settings: input.geometryFile, conditions, pedestal, hitFilter, beamParameters. Relative paths are relative to the JSON file.\nType: string"
     },
+    "algorithmsFile":{
+        "group": "web",
+        "type": "string",
+        "defaultValue": "",
+        "description": "JSON file with the reconstruction algorithms that can be chosen in tpcWebGUI: {\"default\": name, \"algorithms\": [{\"name\", \"description\", \"hitFilter\": {...}, \"reconstruction\": {\"algorithm\": ..., ...}}]}. The settings of the chosen one are put on top of the configuration and of the data set. Empty: no choice, reconstruction.algorithm is used.\nType: string"
+    },
     "grawDataDirs":{
         "group": "web",
         "type": "string",

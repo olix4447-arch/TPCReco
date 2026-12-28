@@ -30,6 +30,7 @@
 #include "TPCReco/GeometryTPC.h"
 #include "TPCReco/GUI_commons.h"
 #include "TPCReco/ResourcePath.h"
+#include "TPCReco/ShuConfig.h"
 #include "TPCReco/Track3D.h"
 #include "TPCReco/TrackSegment3D.h"
 #include "TPCReco/TrackBuilder.h"
@@ -143,6 +144,9 @@ WebGUIController::WebGUIController(const boost::property_tree::ptree & aConfig){
     myConfig.put("reconstruction.enabled", true);
   }
   myStartConfig = myConfig;
+  myBaseConfig = myConfig;
+  loadAlgorithms();
+  applyAlgorithm(myConfig);
   // event list: read before the event source is made, as without input.dataFile the GRAW files of the
   // first listed event found in input.eventListDataPath are the input (EventLoop, as in tpcReco)
   myEventLoop.init(myConfig, EventLoop::order_type::listed);
@@ -206,7 +210,7 @@ std::string WebGUIController::openRun(const std::string & files){
   const bool isOneFilePerAsad = files.find(',')!=std::string::npos;
   const bool isMultiReader = myWorkMode==M_OFFLINE_NGRAW_MODE;
   if((myWorkMode==M_OFFLINE_GRAW_MODE || myWorkMode==M_OFFLINE_NGRAW_MODE) && isOneFilePerAsad!=isMultiReader){
-    boost::property_tree::ptree aConfig = myConfig;
+    boost::property_tree::ptree aConfig = myBaseConfig;
     aConfig.put("input.dataFile", files);
     aConfig.put("input.singleAsadGrawFile", isOneFilePerAsad);
     std::stringstream aStream(files);
@@ -692,14 +696,100 @@ std::string WebGUIController::checkGrawFileCount(const std::string & files) cons
 }
 /////////////////////////////////////////////////////////
 /////////////////////////////////////////////////////////
+void WebGUIController::loadAlgorithms(){
+
+  const std::string fileName = myConfig.get<std::string>("web.algorithmsFile", "");
+  if(fileName.empty()) return;
+  boost::property_tree::ptree aFile;
+  try { boost::property_tree::read_json(fileName, aFile); }
+  catch(const std::exception & e){ throw std::runtime_error("web.algorithmsFile: cannot read "+fileName+": "+e.what()); }
+  auto aList = aFile.get_child_optional("algorithms");
+  if(!aList || aList->empty()) throw std::runtime_error("web.algorithmsFile: no algorithms in "+fileName);
+  const std::string defaultName = aFile.get<std::string>("default", "");
+  for(const auto & item: *aList){
+    Algorithm anAlgorithm;
+    anAlgorithm.name = item.second.get<std::string>("name", "");
+    anAlgorithm.description = item.second.get<std::string>("description", "");
+    const std::string where = "web.algorithmsFile: algorithm \""+anAlgorithm.name+"\": ";
+    if(anAlgorithm.name.empty()) throw std::runtime_error("web.algorithmsFile: algorithm without a name");
+    for(const auto & other: myAlgorithms) if(other.name==anAlgorithm.name) throw std::runtime_error(where+"given twice");
+    for(const std::string group: {"hitFilter", "reconstruction"}){
+      if(auto aGroup = item.second.get_child_optional(group)) anAlgorithm.settings.put_child(group, *aGroup);
+    }
+    // checked now: the TrackBuilder stops the program on a wrong name or file
+    const std::string type = anAlgorithm.settings.get<std::string>("reconstruction.algorithm", "");
+    if(type!="standard" && type!="shu" && type!="hybrid" && type!="prefilter"){
+      throw std::runtime_error(where+"reconstruction.algorithm must be standard, shu, hybrid or prefilter");
+    }
+    if(type!="standard"){
+      std::string shuFile = anAlgorithm.settings.get<std::string>("reconstruction.shuConfigFile", "");
+      const fs::path besideFile = fs::path(fileName).parent_path()/shuFile;
+      if(!shuFile.empty() && fs::path(shuFile).is_relative() && fs::exists(besideFile)){
+        shuFile = besideFile.string();
+        anAlgorithm.settings.put("reconstruction.shuConfigFile", shuFile);
+      }
+      try { shu::ShuConfig::fromJsonFile(shuFile); }
+      catch(const std::exception & e){ throw std::runtime_error(where+e.what()); }
+    }
+    if(anAlgorithm.name==defaultName) myAlgorithm = myAlgorithms.size();
+    myAlgorithms.push_back(anAlgorithm);
+  }
+}
+/////////////////////////////////////////////////////////
+/////////////////////////////////////////////////////////
+void WebGUIController::applyAlgorithm(boost::property_tree::ptree & aConfig) const {
+
+  if(myAlgorithms.empty()) return;
+  for(const auto & group: myAlgorithms.at(myAlgorithm).settings){
+    for(const auto & item: group.second) aConfig.put_child(group.first+"."+item.first, item.second);
+  }
+}
+/////////////////////////////////////////////////////////
+/////////////////////////////////////////////////////////
+std::string WebGUIController::selectAlgorithm(const std::string & name){
+
+  if(isOnline()) return "The algorithm cannot be changed in ONLINE mode.";
+  const auto it = std::find_if(myAlgorithms.begin(), myAlgorithms.end(),
+                               [&name](const Algorithm & item){ return item.name==name; });
+  if(it==myAlgorithms.end()) return "Unknown algorithm: "+name;
+  myAlgorithm = it - myAlgorithms.begin();
+  boost::property_tree::ptree aConfig = myBaseConfig;
+  applyAlgorithm(aConfig);
+  if(auto aTransient = myConfig.get_child_optional("transient")) aConfig.put_child("transient", *aTransient);
+  myConfig = aConfig;
+  std::cout<<KBLU<<"WebGUIController: algorithm "<<RST<<name<<std::endl;
+  renewReconstruction();
+  return "";
+}
+/////////////////////////////////////////////////////////
+/////////////////////////////////////////////////////////
+void WebGUIController::renewReconstruction(){
+
+  auto aEvent = myEventSource->getCurrentEvent();
+  if(aEvent && aEvent->GetEventInfo().GetPedestalSubtracted()){
+    aEvent->setHitFilterConfig(filter_type::threshold, myConfig);
+  }
+  myEventSource->setTrackBuilder(std::make_shared<TrackBuilder>(myConfig));
+  if(myEventSource->numberOfEvents()) myEventSource->getTrackBuilder()->reconstruct();
+  isTrackBuilderManual = false;
+  isManualTrackUnsaved = false;
+  myClickedTrack.reset();
+  mySavedTrack.reset(); // the new reconstruction is shown, not the track read from the output file
+  refresh();
+}
+/////////////////////////////////////////////////////////
+/////////////////////////////////////////////////////////
 std::string WebGUIController::replaceEventSource(boost::property_tree::ptree & aConfig){
 
   std::shared_ptr<EventSourceBase> aEventSource;
   aConfig.put("reconstruction.enabled", true); // e.g. from a data set: the GUI needs the TrackBuilder
+  const boost::property_tree::ptree aBaseConfig = aConfig;
+  applyAlgorithm(aConfig);
   try { aEventSource = EventSourceFactory::makeEventSourceObject(aConfig); }
   catch(const std::exception & e){ return std::string("Cannot open the input: ")+e.what(); }
   if(!aEventSource) return "Cannot open the input.";
   myConfig = aConfig;
+  myBaseConfig = aBaseConfig;
   myEventSource = aEventSource;
   setWorkMode();
   myRangeCalculator.setGasPressure(myConfig.get<double>("conditions.pressure"));
@@ -813,6 +903,7 @@ std::string WebGUIController::execute(const crow::json::rvalue & command){
   else if(cmd=="open") return openFile(command["path"].s());
   else if(cmd=="openRun") return openRun(command["files"].s());
   else if(cmd=="openDataSet") return openDataSet(command["path"].s());
+  else if(cmd=="algorithm") return selectAlgorithm(command["name"].s());
   else if(cmd=="set"){
     const std::string option = command["option"].s();
     bool value = command["value"].b();
@@ -940,7 +1031,20 @@ crow::json::wvalue WebGUIController::getStatus() const {
   status["flags"]["rate"] = isRateDisplayOn;
   status["flags"]["deconvolution"] = myEventSource && myEventSource->getTrackBuilder()->isDeconvolutionEnabled();
 
+  if(myAlgorithms.size()){
+    std::vector<wvalue> algorithms;
+    for(const auto & item: myAlgorithms){
+      wvalue entry;
+      entry["name"] = item.name;
+      entry["description"] = item.description;
+      algorithms.push_back(std::move(entry));
+    }
+    status["algorithms"] = std::move(algorithms);
+    status["algorithm"] = myAlgorithms.at(myAlgorithm).name;
+  }
+
   auto aGeometry = myEventSource ? myEventSource->getGeometry() : nullptr;
+  status["enabled"]["algorithm"] = !isOnline();
   status["enabled"]["navigate"] = canNavigate();
   status["enabled"]["previous"] = canGoBack();
   status["enabled"]["open"] = canNavigate() && !isMC();

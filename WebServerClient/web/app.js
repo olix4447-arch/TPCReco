@@ -507,6 +507,26 @@ function updateControls(status) {
   // deconvolution switch disabled in the GUI: shows the state set by reconstruction.deconvolutionEnable
   setChecked('chkDeconvolution', status.flags.deconvolution, false);
 
+  // reconstruction algorithms (web.algorithmsFile): one button each
+  const algorithms = status.algorithms || [];
+  $('algorithmBox').hidden = !algorithms.length;
+  if ($('algorithms').children.length !== algorithms.length) {
+    $('algorithms').replaceChildren(...algorithms.map((item) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = item.name;
+      button.dataset.name = item.name;
+      button.title = item.description;
+      button.setAttribute('role', 'radio');
+      button.onclick = () => selectAlgorithm(item.name);
+      return button;
+    }));
+  }
+  for (const button of $('algorithms').children) {
+    button.setAttribute('aria-checked', String(button.dataset.name === status.algorithm));
+    button.disabled = !enabled.algorithm;
+  }
+
   $('inpEventId').disabled = !enabled.navigate;
   $('inpEntry').disabled = !enabled.navigate;
   $('inpListPosition').disabled = !enabled.navigate;
@@ -554,6 +574,18 @@ function updateControls(status) {
     setValueUnlessEditing('inpSamplingRate', status.runConditions.samplingRate);
     setValueUnlessEditing('inpTriggerDelay', status.runConditions.triggerDelay);
   }
+}
+
+/** the event is reconstructed again with another algorithm: a clicked track would be lost */
+function selectAlgorithm(name) {
+  if (name === state.view?.status?.algorithm) return;
+  if (confirmClickedTrack('leave')) sendCommand('algorithm', { name });
+}
+
+function selectNextAlgorithm() {
+  const status = state.view?.status;
+  const names = (status?.algorithms || []).map((item) => item.name);
+  if (names.length > 1) selectAlgorithm(names[(names.indexOf(status.algorithm) + 1) % names.length]);
 }
 
 /** event type bits from the check boxes; the boxes are cleared afterwards (as in tpcGUI) */
@@ -687,7 +719,7 @@ const SHORTCUTS = [
   ['Shift+Enter', 'fit (if needed) and next event & save at once'],
   ['F', 'fit segments'], ['C', 'clear track'], ['A', 'add segment / track'],
   ['→ or N', 'next event & save'], ['← or P', 'previous event'],
-  ['M', 'manual reconstruction on / off'], ['2 / 3', '2-prong / 3-prong mode'], ['?', 'this list'],
+  ['G', 'next reconstruction algorithm'], ['M', 'manual reconstruction on / off'], ['2 / 3', '2-prong / 3-prong mode'], ['?', 'this list'],
 ];
 
 function showShortcuts() {
@@ -732,6 +764,7 @@ function installShortcuts() {
       case 'a': case 'A': press('btnAddSegment'); break;
       case 'ArrowRight': case 'n': case 'N': press('btnNext'); break;
       case 'ArrowLeft': case 'p': case 'P': press('btnPrevious'); break;
+      case 'g': case 'G': selectNextAlgorithm(); break;
       case 'm': case 'M': press('chkRecoMode'); break;
       case '2': document.querySelector('input[name="recoMode"][value="2prong"]')?.click(); break;
       case '3': document.querySelector('input[name="recoMode"][value="3prong"]')?.click(); break;
