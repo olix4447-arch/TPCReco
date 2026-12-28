@@ -39,6 +39,14 @@
 ///                        the strips of the other planes crossing the strip (cross), of the other channels of
 ///                        the same AGET (chip) and of all other channels (rest)
 ///   "EnableSaturation"   12-bit saturation
+///   "EnableStripSaturation" (default false) loss of charge that grows with the charge collected by one readout channel.
+///                        With S(t) = charge of the channel collected until the time cell t [ADC summed over cells]:
+///                            S'(t) = S / (1 + (S / StripSaturationCharge)^StripSaturationPower)^(1 / StripSaturationPower)
+///                        and the signal of the cell is S'(t) - S'(t-1). Applied before crosstalk, noise and 12-bit saturation.
+///                        "StripSaturationPower" 1 (default): q = q0 / (1 + q0 / Qs), the form seen in the 2026 data.
+///                        "StripSaturationMode": "cumulative" (default, later charge loses more) or "total" (all cells of
+///                        the channel scaled by the same factor, the pulse shape does not change)
+///   "PlaneGainU", "PlaneGainV", "PlaneGainW" (default 1) relative gains of the planes, applied before the strip saturation
 ///   "Seed"               seed of the private random generator of the module; 0 (default) = derived from the state
 ///                        of gRandom after the Generator initialization without drawing from it, so the generated
 ///                        events are identical with and without this module (paired comparisons) and every job
@@ -61,6 +69,7 @@ private:
   void prepareSpectral();
   void generateSpectral(std::vector<double> &noise);
   void generateOverlay(std::vector<double> &noise);
+  void applyStripSaturation(std::vector<double> &signal, const std::vector<int> &active) const;
   void addCrosstalk(const std::vector<double> &signal, const std::vector<int> &active, std::vector<double> &out) const;
   static void fft(std::vector<std::complex<double> > &a, bool inverse);
   int channelIndex(int asad, int aget, int normch) const { return (asad * 4 + aget) * 64 + normch; }
@@ -70,6 +79,9 @@ private:
   Model model{Model::overlay};
   OverlayMode overlayMode{OverlayMode::asad};
   bool enableThermal{true}, enableFPN{true}, enableCrosstalk{true}, enableSaturation{true};
+  bool enableStripSaturation{false}, stripSaturationCumulative{true};
+  double stripSaturationCharge{0}, stripSaturationPower{1.0}; // [ADC summed over time cells], exponent
+  double planeGain[3]{1.0, 1.0, 1.0};                         // U, V, W
   double noiseScale{1.0}, crosstalkScale{1.0}, quantization{0.125};
   int minPedCell{5}, maxPedCell{25}, minSigCell{5}, maxSigCell{506};
   int profMinSigCell{5}, profMaxSigCell{506};
