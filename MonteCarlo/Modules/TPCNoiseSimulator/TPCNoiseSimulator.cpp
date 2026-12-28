@@ -59,6 +59,18 @@ fwk::VModule::EResultFlag TPCNoiseSimulator::Init(boost::property_tree::ptree co
   enableFPN = optBool(config, "EnableFPNNoise", true);
   enableCrosstalk = optBool(config, "EnableCrosstalk", true);
   enableSaturation = optBool(config, "EnableSaturation", true);
+  enableStripSaturation = optBool(config, "EnableStripSaturation", false);
+  stripSaturationCharge = optScalar<double>(config, "StripSaturationCharge", 0.0);
+  stripSaturationPower = optScalar<double>(config, "StripSaturationPower", 1.0);
+  const auto stripMode = config.get<std::string>("StripSaturationMode", "cumulative");
+  if (stripMode != "cumulative" && stripMode != "total")
+    throw std::runtime_error("TPCNoiseSimulator: unknown StripSaturationMode '" + stripMode + "' (cumulative, total)");
+  stripSaturationCumulative = stripMode == "cumulative";
+  if (enableStripSaturation && (stripSaturationCharge <= 0 || stripSaturationPower <= 0))
+    throw std::runtime_error("TPCNoiseSimulator: EnableStripSaturation needs StripSaturationCharge > 0 and StripSaturationPower > 0");
+  planeGain[0] = optScalar<double>(config, "PlaneGainU", 1.0);
+  planeGain[1] = optScalar<double>(config, "PlaneGainV", 1.0);
+  planeGain[2] = optScalar<double>(config, "PlaneGainW", 1.0);
   noiseScale = optScalar<double>(config, "NoiseScale", 1.0);
   crosstalkScale = optScalar<double>(config, "CrosstalkScale", 1.0);
   quantization = optScalar<double>(config, "Quantization", 0.125);   // [ADC]: smaller output files, far below the noise
@@ -93,6 +105,8 @@ fwk::VModule::EResultFlag TPCNoiseSimulator::Init(boost::property_tree::ptree co
             << ", thermal " << enableThermal << ", FPN/coherent " << enableFPN << ", crosstalk " << enableCrosstalk
             << ", saturation " << enableSaturation << ", noise scale " << noiseScale << ", crosstalk scale " << crosstalkScale
             << ", seed " << seed
+            << "\n  strip saturation " << enableStripSaturation << ": charge " << stripSaturationCharge << ", power " << stripSaturationPower
+            << ", mode " << stripMode << "; plane gains " << planeGain[0] << " " << planeGain[1] << " " << planeGain[2]
             << "\n  cells: pedestal " << minPedCell << "-" << maxPedCell << ", signal " << minSigCell << "-" << maxSigCell
             << "\n  crosstalk: alpha_cross " << alphaCross << ", alpha_chip " << alphaChip << ", alpha_rest " << alphaRest
             << ", beta_cross " << betaCross << ", beta_chip " << betaChip;
@@ -426,6 +440,37 @@ void TPCNoiseSimulator::generateOverlay(std::vector<double> &noise) {
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+// Plane gains and the loss of charge in a channel that collects much charge (EnableStripSaturation).
+void TPCNoiseSimulator::applyStripSaturation(std::vector<double> &signal, const std::vector<int> &active) const {
+  auto kept = [this](double q) {   // charge after the loss, q = charge collected by the channel
+    return q > 0 ? q * std::pow(1.0 + std::pow(q / stripSaturationCharge, stripSaturationPower), -1.0 / stripSaturationPower) : q;
+  };
+  for (int ch : active) {
+    double *s = &signal[(size_t)ch * kCells];
+    const int dir = strips[ch]->Dir();
+    const double gain = (dir >= 0 && dir < 3) ? planeGain[dir] : 1.0;
+    if (gain != 1.0)
+      for (int t = 0; t < kCells; ++t) s[t] *= gain;
+    if (!enableStripSaturation) continue;
+    if (stripSaturationCumulative) {
+      double collected = 0, before = 0;
+      for (int t = 0; t < kCells; ++t) {
+        collected += s[t];
+        const double after = kept(collected);
+        s[t] = after - before;
+        before = after;
+      }
+    } else {
+      double total = 0;
+      for (int t = 0; t < kCells; ++t) total += s[t];
+      if (total <= 0) continue;
+      const double factor = kept(total) / total;
+      for (int t = 0; t < kCells; ++t) s[t] *= factor;
+    }
+  }
+}
+
+////////////////////////////////////////////////////////////////////////////////
 // out[j] += crosstalkScale * (alpha_cross A_cross + alpha_chip A_chip + alpha_rest A_rest
 //                              + beta_cross dA_cross/dt + beta_chip dA_chip/dt)
 void TPCNoiseSimulator::addCrosstalk(const std::vector<double> &signal, const std::vector<int> &active,
@@ -479,6 +524,7 @@ fwk::VModule::EResultFlag TPCNoiseSimulator::Process(ModuleExchangeSpace &event)
   std::vector<int> active;
   for (int ch = 0; ch < nChan; ++ch)
     if (isActive[ch]) active.push_back(ch);
+  applyStripSaturation(signal, active);
   // 2. noise (processed domain, signal cells)
   std::vector<double> noise((size_t)nChan * kCells, 0.0);
   if (enableThermal || enableFPN) {

@@ -573,7 +573,14 @@ Configuration template:
   "MaxPedestalCell": 25,
   "MinSignalCell": 5,
   "MaxSignalCell": 506,
-  "Quantization": 0.125
+  "Quantization": 0.125,
+  "EnableStripSaturation": true,
+  "StripSaturationCharge": 178000.0,
+  "StripSaturationPower": 1.0,
+  "StripSaturationMode": "cumulative",
+  "PlaneGainU": 0.867,
+  "PlaneGainV": 1.058,
+  "PlaneGainW": 1.075
 }
 ```
 
@@ -598,6 +605,16 @@ where:
   the event pedestal (mean of signal + crosstalk + noise over the pedestal cells) itself
 * `"Quantization"` - `float`, optional, rounds the output values to this step [ADC], default 0.125 (far below the noise,
   makes the output files about 1.5 times smaller); 0 = off
+* `"EnableStripSaturation"` - `bool`, optional, default `false`: loss of charge that grows with the charge `S` collected by
+  one readout channel, `S' = S / (1 + (S / Qs)^p)^(1/p)`. Applied before crosstalk, noise and 12-bit saturation.
+  Without this key the module gives exactly the same output as before
+* `"StripSaturationCharge"` - `float`, `Qs` in ADC summed over the time cells; required (> 0) when the loss is enabled.
+  The value of the template belongs to 110 mbar / 1470 V (8.26 MeV data of 2026), other gas gains need another value
+* `"StripSaturationPower"` - `float`, `p`, default 1
+* `"StripSaturationMode"` - `string`: `"cumulative"` (default; the charge that arrives later loses more) or `"total"` (all time
+  cells of the channel scaled by the same factor, the pulse shape does not change)
+* `"PlaneGainU"`, `"PlaneGainV"`, `"PlaneGainW"` - `float`, default 1: relative gains of the planes, applied before the loss
+  (also when the loss is disabled)
 
 The output map has every connected strip and every time cell `MinSignalCell`...`MaxSignalCell` (about 0.5 M entries per
 event, about 3 MB per event in the output file).
