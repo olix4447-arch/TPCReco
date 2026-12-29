@@ -31,6 +31,10 @@ All 14 belong to one event and one reaction. The single-alpha test uses 12 of th
 
 Parameter 9 is not needed for the vertex and the ends of tracks from the beam: with the width fixed at 1 they stay practically the same. It is kept because it recognises tracks that started far from the readout (column `long_drift`, more than 14 cm). With the fixed width their pixels are described badly.
 
+It can be switched off: `bash uruchom.sh --no-drift` (`fit.py`: `width=0`). The fit then has 13 parameters, `drift_cm` is empty (nan) and `long_drift` is -1.
+
+Where it comes from: the drifting electrons make a random walk, so sigma^2 grows linearly with the drift distance L and the width as its square root. The MC tuned to the data gives sigma = 0.29 mm x sqrt(L [cm]) across the drift, 0.22 mm x sqrt(L [cm]) along it, and a constant part of 0.47 mm across. 9.8 cm is the distance from the beam to the GEM: the beam runs in the middle of the 19.6 cm long drift cage. Simplification: across the drift the fit scales the whole width, also the constant part. `drift_cm` is therefore an estimate, too small for far tracks: about 17.5 cm instead of 19.6 cm at the cathode.
+
 ### Additional 4 parameters of the version with 18 (final6)
 
 They describe the detector, not the event. In the main version they stay at the calibration.
@@ -47,6 +51,8 @@ How to choose the version:
 | Reconstruction | `bash uruchom.sh` | `bash uruchom.sh --18` |
 | WebGUI | `bash webgui.sh` | `bash webgui.sh --18`, or `?par=18` at the end of the address |
 | `scripts/fit.py` | `par=14` | `par=18` |
+
+`--no-drift` works with both versions of the reconstruction. The WebGUI always shows the results with the fitted width.
 
 ## Other settings (constant for all events)
 

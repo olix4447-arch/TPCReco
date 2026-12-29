@@ -66,8 +66,9 @@ def moments(Q, C, s0):
 
 
 class Fitter:
-    def __init__(s, tables, calib, sat=True, frac=.10, huber=3., prior=(.004, .004, .5, .5, .1, .4), beam=-1., gate=100., par=MAIN):
+    def __init__(s, tables, calib, sat=True, frac=.10, huber=3., prior=(.004, .004, .5, .5, .1, .4), beam=-1., gate=100., par=MAIN, width=True):
         if par not in TAGS: raise ValueError("par: 14 or 18")
+        s.width = width                                                            # False (flag width=0): the width of the track is not fitted, it stays at the value of the beam (drift 9.8 cm)
         s.par = par; s.T = tables; s.cal = calib; s.sat = sat; s.frac = frac; s.huber = huber; s.beam = beam; s.gate = gate; s.prior = np.zeros(NPAR); s.prior[6] = prior[0]; s.prior[7:10] = prior[1]; s.prior[10] = prior[2]; s.prior[13:15] = prior[3]; s.prior[15:17] = prior[4]; s.prior[17:19] = prior[5]; s.prior[19] = .3
         s.step = np.array([.15, .15, .15, .01, .01, .01, .01, .01, .01, .01, .02, .05, .05, .15, .15, .02, .02, .1, .1, .02]); g = s.cal[:3].mean() * s.cal[3]; s.vis = lambda k, r: np.interp(r, core.Tables.R0 + np.arange(core.Tables.N) * core.Tables.DR, s.T.vis[k]); s.mev = 1 / (s.cal[3] * s.cal[:3].sum())
         s.off = {}                                                                 # distance vertex - centroid of the charge along the alpha direction and rms, against T
@@ -87,6 +88,7 @@ class Fitter:
     def run(s, h, p, u, w, X, lo, n, s0, nit, free=None):
         f = np.ones(NPAR, bool) if free is None else free.copy()
         if s.par == 14: f[6:10] = False
+        if not s.width: f[10] = False
         if h != 1: f[11:13] = False
         if h != 0: f[15:17] = False
         return core.fit(h, p, u, w, X, lo, n, s0, s.frac, s.huber, s.prior, s.beam, s.T.range, s.T.vis, s.T.E_step, core.Tables.DR, core.Tables.R0, KERN, s.cal, s.sat, nit, s.step, f)
