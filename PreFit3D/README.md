@@ -10,9 +10,37 @@
 4. **Fit.** Levenberg-Marquardt with a Huber cost, 14 free parameters for each reaction. The kink of the alpha track is tried at three places in the last stage. It stays only if it lowers the cost by more than `gate`.
 5. **Choice.** Every event is fitted as 16O -> alpha + 12C, as 12C -> alpha + 8Be -> 3 alpha and as a single alpha. The reaction is the better of the first two. The single alpha gives only the indicator `alpha_score`.
 
-## Free parameters: 14 or 18
+## Free parameters
 
-The main version (final7) has 14: vertex (3), direction of the alpha (2), energy (1), second particle (2), drift distance (1), bend (2), kink and its place (3). The range scale and the gains of U, V, W stay at the calibration. With 18 (final6) these four are free too.
+"Freedom" is the penalty in the fit: sigma of the allowed change from the starting value. "Free" = no penalty, only the pixels decide.
+
+### Main version (final7): 14 parameters
+
+| No. | Parameter | What it describes | Start | Freedom |
+|---|---|---|---|---|
+| 1-3 | vertex x, y, z | place of the reaction | centre of the charge | free |
+| 4-5 | direction of the alpha, 2 angles | where the alpha goes | ends of the pre-filter, axis of the charge | free |
+| 6 | energy of the reaction | lengths of all arms and their charge | total charge and track length | free |
+| 7-8 | second particle, 2 angles | 16O: angle of the 12C against the alpha; 12C: direction of the 8Be decay | 16O: opposite to the alpha; 12C: three directions | 16O: 0.1 rad (6 degrees); 12C: free |
+| 9 | width of the track | diffusion, gives the drift distance = 9.8 cm x width^2 | 1 = width of a track from the beam (9.8 cm) | 0.5 in ln(width), 1 sigma = 3.6 to 27 cm |
+| 10-11 | bend of the alpha track, 2 directions | many small scatterings: a smooth arc | 0 mm | 0.5 mm at the end of the track, in each direction |
+| 12-13 | kink of the alpha track, 2 directions | one stronger scattering | 0 mm | 0.4 mm at the end of the track, in each direction |
+| 14 | place of the kink | 0 = vertex, 1 = end of the alpha | 0.35, 0.6 and 0.8 are tried | 0.3, limits 0.15 and 0.92 |
+
+All 14 belong to one event and one reaction. The single-alpha test uses 12 of them (no second particle).
+
+Parameter 9 is not needed for the vertex and the ends of tracks from the beam: with the width fixed at 1 they stay practically the same. It is kept because it recognises tracks that started far from the readout (column `long_drift`, more than 14 cm). With the fixed width their pixels are described badly.
+
+### Additional 4 parameters of the version with 18 (final6)
+
+They describe the detector, not the event. In the main version they stay at the calibration.
+
+| No. | Parameter | What it describes | Start | Freedom |
+|---|---|---|---|---|
+| 15 | range scale | all tracks longer or shorter than in the energy-loss table (pressure, curves) | 0% | 0.4% |
+| 16-18 | gains of U, V, W | charge scale of each plane | calibration | 0.4% each |
+
+How to choose the version:
 
 | | 14 (default) | 18 |
 |---|---|---|
@@ -20,21 +48,17 @@ The main version (final7) has 14: vertex (3), direction of the alpha (2), energy
 | WebGUI | `bash webgui.sh` | `bash webgui.sh --18`, or `?par=18` at the end of the address |
 | `scripts/fit.py` | `par=14` | `par=18` |
 
-## Settings of this version (final7, 2026-12-28)
+## Other settings (constant for all events)
 
 | Setting | Value | Where |
 |---|---|---|
 | core of the track | 7% of the maximum | `common.clean` |
 | region around the pre-filter segment | 13 mm | `Fitter.box` |
-| range scale, gains U V W | fixed; with 18 parameters 0.4% (sigma of the penalty) | `Fitter`, prior[0], prior[1] |
-| ln of the width of the track (drift distance = 9.8 cm x width^2) | 0.5 | prior[2] |
-| bend of the alpha track | 0.5 mm | prior[3] |
-| angle between alpha and 12C (16O only) | 0.1 rad | prior[4] |
-| kink of the alpha track | 0.4 x 1.5 = 0.6 mm | prior[5] |
 | rounding of the kink (half width of the arc) | 0.2 of the track length, 0 = sharp | `kw` in `CAL0` |
 | smallest gain of the cost that keeps the kink | 100 | `gate` |
-| place of the kink | 0.6 +- 0.3 of the track, limits 0.15 and 0.92 | p[19] |
-| Huber limit, model error | 3 sigma, 10% | huber, frac |
+| Huber limit: a pixel further from the model than this counts linearly, not squared (foreign tracks, sparks) | 3 sigma | `huber` |
+| model error: added to the noise of every pixel | 10% of the model charge | `frac` |
+| penalties of the parameters above | see "Freedom" | `prior` in `Fitter` |
 | detector constants | `CAL0` | `common.py` |
 
 The settings are for the 8.26 MeV data (CO2, 110 mbar). Higher energies need an energy-loss table that covers the longer alpha tracks: above the end of the table the range is only extrapolated.
