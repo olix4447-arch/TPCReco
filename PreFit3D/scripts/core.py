@@ -63,11 +63,17 @@ def particles(h, p, u, w, beam, RNG, eStep):
 
 
 @njit(cache=True, fastmath=True)
+def hinge(s, s0, w):
+    """rounded kink: 0 before s0 - w, an arc between s0 - w and s0 + w, a straight line after it (w = 0: a sharp kink)"""
+    return max(0., s - s0) if abs(s - s0) >= w else (s - s0 + w) ** 2 / (4 * w)
+
+
+@njit(cache=True, fastmath=True)
 def model(h, p, u, w, beam, RNG, VIS, eStep, DR, R0, kern, cal, lo, n, M, sat):
     """expected charge of the pixels.  lo: first strip of U, V, W and first time cell; n: numbers; M: output (3, max strips, cells)"""
     M[:] = 0; k3, P = particles(h, p, u, w, beam, RNG, eStep); lam = math.exp(p[6]); sig = cal[4] * math.exp(p[10]); hf, hs = cal[5], math.hypot(sig, cal[6]); cap, sp, relR, relL = cal[7], cal[8], cal[9], cal[10]; q1, dec = cal[11], cal[12]; nt = n[3]
     xk = min(max((math.exp(p[10]) - WS0) / WDS, 0.), WN - 1.001); ik = int(xk); K1 = (1 - xk + ik) * kern[ik] + (xk - ik) * kern[ik + 1]                      # pulse for this drift distance
-    s0k = .6 + p[19]
+    s0k = .6 + p[19]; kw = cal[13]; kn = hinge(1., s0k, kw)
     HW = 6; NG = 40; W = np.zeros((NG, 2 * HW + 1)); s1, s2 = 1 / (sig * math.sqrt(2)), 1 / (hs * math.sqrt(2))                # weights of the strips for a charge at (i + .5) / NG of a strip
     for i in range(NG):
         c = np.zeros(2 * HW + 2)
@@ -79,7 +85,7 @@ def model(h, p, u, w, beam, RNG, VIS, eStep, DR, R0, kern, cal, lo, n, M, sat):
         for i in range(m):
             nxt = lin(VIS[k], ((R - (i + 1) * ds) / lam - R0) / DR); q = prev - nxt; prev = nxt
             if q <= 0: continue
-            s = (i + .5) * ds; sr = min(s / R, 1.2) if R > 1 else 0.; b2 = sr * sr; b3 = max(0., sr - s0k) / (1 - s0k); x, y, z = p[0] + s * P[a, 2] + b2 * P[a, 6] + b3 * P[a, 9], p[1] + s * P[a, 3] + b2 * P[a, 7] + b3 * P[a, 10], p[2] + s * P[a, 4] + b2 * P[a, 8] + b3 * P[a, 11]; tc = (z - T0) / CELL - lo[3]; it = int(math.floor(tc)); ft = tc - it
+            s = (i + .5) * ds; sr = min(s / R, 1.2) if R > 1 else 0.; b2 = sr * sr; b3 = hinge(sr, s0k, kw) / kn; x, y, z = p[0] + s * P[a, 2] + b2 * P[a, 6] + b3 * P[a, 9], p[1] + s * P[a, 3] + b2 * P[a, 7] + b3 * P[a, 10], p[2] + s * P[a, 4] + b2 * P[a, 8] + b3 * P[a, 11]; tc = (z - T0) / CELL - lo[3]; it = int(math.floor(tc)); ft = tc - it
             if it < 0 or it + 1 >= nt: continue
             for d in range(3):
                 v = (AX[d, 0] * x + AX[d, 1] * y - Y0[d]) / PITCH + .5 - lo[d]; iv = int(math.floor(v)); r = W[int((v - iv) * NG)]; qq = q * g[d]

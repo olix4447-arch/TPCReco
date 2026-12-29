@@ -4,7 +4,9 @@ from scipy import ndimage
 H = os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + "/"; sys.path.insert(0, H + "scripts"); import core
 from core import NS, Y0, PITCH, T0, DT, RB, CELL, NT, AX, NPAR
 SIZE = sum(NS) * 512; KERN = core.kernel_table()
-CAL0 = dict(gU=.8805, gV=1.0675, gW=1.0651, scale=637918./3, sig=1.03, hf=.0477, hs=2.276, cap=55582., sp=4.1376, relR=39.0, relL=13188.7, tail=.05775, dec=math.exp(-CELL / core.V_NS / 3568.9))
+CAL0 = dict(gU=.8805, gV=1.0675, gW=1.0651, scale=637918./3, sig=1.03, hf=.0477, hs=2.276, cap=55582., sp=4.1376, relR=39.0, relL=13188.7, tail=.05775, dec=math.exp(-CELL / core.V_NS / 3568.9), kw=.2)
+MAIN = 14                                                                          # free parameters of the main version (per reaction).  18 (flag par=18): also the range scale and the gains of U, V, W, otherwise they stay at the calibration
+TAGS = {14: "final7", 18: "final6"}; TAG = TAGS[MAIN]                              # names of the results in results/
 def cal(**k): c = dict(CAL0, **k); return np.array(list(c.values()))
 
 
@@ -64,8 +66,9 @@ def moments(Q, C, s0):
 
 
 class Fitter:
-    def __init__(s, tables, calib, sat=True, frac=.10, huber=3., prior=(.004, .004, .5, .5, .1, .4), beam=-1.):
-        s.T = tables; s.cal = calib; s.sat = sat; s.frac = frac; s.huber = huber; s.beam = beam; s.prior = np.zeros(NPAR); s.prior[6] = prior[0]; s.prior[7:10] = prior[1]; s.prior[10] = prior[2]; s.prior[13:15] = prior[3]; s.prior[15:17] = prior[4]; s.prior[17:19] = prior[5]; s.prior[19] = .3
+    def __init__(s, tables, calib, sat=True, frac=.10, huber=3., prior=(.004, .004, .5, .5, .1, .4), beam=-1., gate=100., par=MAIN):
+        if par not in TAGS: raise ValueError("par: 14 or 18")
+        s.par = par; s.T = tables; s.cal = calib; s.sat = sat; s.frac = frac; s.huber = huber; s.beam = beam; s.gate = gate; s.prior = np.zeros(NPAR); s.prior[6] = prior[0]; s.prior[7:10] = prior[1]; s.prior[10] = prior[2]; s.prior[13:15] = prior[3]; s.prior[15:17] = prior[4]; s.prior[17:19] = prior[5]; s.prior[19] = .3
         s.step = np.array([.15, .15, .15, .01, .01, .01, .01, .01, .01, .01, .02, .05, .05, .15, .15, .02, .02, .1, .1, .02]); g = s.cal[:3].mean() * s.cal[3]; s.vis = lambda k, r: np.interp(r, core.Tables.R0 + np.arange(core.Tables.N) * core.Tables.DR, s.T.vis[k]); s.mev = 1 / (s.cal[3] * s.cal[:3].sum())
         s.off = {}                                                                 # distance vertex - centroid of the charge along the alpha direction and rms, against T
         for h in (0, 1, 2):
@@ -83,6 +86,7 @@ class Fitter:
         return X, np.array(lo), np.array(n)
     def run(s, h, p, u, w, X, lo, n, s0, nit, free=None):
         f = np.ones(NPAR, bool) if free is None else free.copy()
+        if s.par == 14: f[6:10] = False
         if h != 1: f[11:13] = False
         if h != 0: f[15:17] = False
         return core.fit(h, p, u, w, X, lo, n, s0, s.frac, s.huber, s.prior, s.beam, s.T.range, s.T.vis, s.T.E_step, core.Tables.DR, core.Tables.R0, KERN, s.cal, s.sat, nit, s.step, f)
@@ -101,10 +105,10 @@ class Fitter:
             u = pf[:, :2] @ AX[d]; x, y = strip_mm(d, np.arange(NS[d])), cell_z(np.arange(NT)); ab = np.array([u[1] - u[0], pf[1, 2] - pf[0, 2]]); l2 = max((ab ** 2).sum(), 1e-6); X, Y = np.meshgrid(x - u[0], y - pf[0, 2], indexing="ij"); t = np.clip((X * ab[0] + Y * ab[1]) / l2, 0, 1); R.append(np.hypot(X - t * ab[0], Y - t * ab[1]) < mm)
         m = [c & b for c, b in zip(C, R)]; return m if all(a.sum() > 5 for a in m) else C
     def kink(s, h, a, X, lo, n, s0, nit, ft):
-        """last stage: one kink of the alpha track.  Three places are tried for 3 steps, then all parameters are free in the best one"""
+        """last stage: one kink of the alpha track.  Three places are tried for 3 steps, then all parameters are free in the best one.  The kink stays only if it lowers the cost by more than s.gate, otherwise the track without a kink is the result"""
         r = []
         for q in (-.25, 0., .2): p = a[1].copy(); p[19] = q; r.append(s.run(h, p, a[2], a[3], X, lo, n, s0, 3, ft))
-        b = min(r, key=lambda z: z[0]); return s.run(h, b[1], b[2], b[3], X, lo, n, s0, nit)
+        b = min(r, key=lambda z: z[0]); b = s.run(h, b[1], b[2], b[3], X, lo, n, s0, nit); return b if a[0] - b[0] > s.gate else a
     def event(s, P, hyps=(0, 1, 2), pf=None, nit=30, more=False):
         Q, s0, C = clean([a.copy() for a in P])
         if C is None: return None
@@ -115,18 +119,18 @@ class Fitter:
         O = dict(s0=s0, centroid=c, axis=ax, rms=rms, W=W, closure=closure, npix=int(n[:3].sum() * n[3]), fit={}); fr = np.ones(NPAR, bool); fr[6:11] = False; fr[13:] = False; fk = np.ones(NPAR, bool); fk[17:] = False; ft = np.zeros(NPAR, bool); ft[17:19] = ft[13:15] = ft[:6] = True                  # first the directions, then everything except the kink, then everything
         for h in hyps:
             S = [z for a in axes for z in s.seeds(h, c, a, rms, W, more)]; r = sorted([s.run(h, p, u, w, X, lo, n, s0, 5, fr) for p, u, w in S], key=lambda a: a[0]); b = [s.run(h, a[1], a[2], a[3], X, lo, n, s0, nit, fk) for a in r[:3]]; b.sort(key=lambda a: a[0]); b = [s.kink(h, a, X, lo, n, s0, nit, ft) for a in b[:2 if len(b) > 1 and b[1][0] - b[0][0] < 300 else 1]]; b.sort(key=lambda a: a[0]); a = b[0]
-            k, K = core.particles(h, a[1], a[2], a[3], s.beam, s.T.range, s.T.E_step); ends = np.array([a[1][:3] + z[1] * z[2:5] + z[6:9] + z[9:12] for z in K[:k]]); O["fit"][h] = dict(cost=a[0], p=a[1], u=a[2], w=a[3], vertex=a[1][:3].copy(), ends=ends, E=K[:k, 5].copy(), shape=np.concatenate([K[0, 1] * K[0, 2:5], K[0, 6:12], [.6 + a[1][19]]]), it=a[6], flip=next((z[0] for z in r if z[2] @ a[2] < 0), np.nan) - a[0], M=a[4] if s.__dict__.get("keep") else None, cov=np.linalg.pinv(a[5]))
+            k, K = core.particles(h, a[1], a[2], a[3], s.beam, s.T.range, s.T.E_step); ends = np.array([a[1][:3] + z[1] * z[2:5] + z[6:9] + z[9:12] for z in K[:k]]); O["fit"][h] = dict(cost=a[0], p=a[1], u=a[2], w=a[3], vertex=a[1][:3].copy(), ends=ends, E=K[:k, 5].copy(), shape=np.concatenate([K[0, 1] * K[0, 2:5], K[0, 6:12], [.6 + a[1][19], s.cal[13]]]), it=a[6], flip=next((z[0] for z in r if z[2] @ a[2] < 0), np.nan) - a[0], M=a[4] if s.__dict__.get("keep") else None, cov=np.linalg.pinv(a[5]))
         O["X"], O["lo"], O["n"] = (X, lo, n) if s.__dict__.get("keep") else (None, lo, n); return O
 
 
 def curve(V, sh, m=41):
-    """points of the fitted alpha track: straight part, bend, kink (the same formula as in core.model).  sh: R d (3), bend (3), kink (3), position of the kink; with 9 numbers: the older version with a smooth second shape"""
-    s = np.linspace(0, 1, m); s = np.sort(np.append(s, sh[9])) if len(sh) > 9 else s; s = s[:, None]; b = np.maximum(0, s - sh[9]) / (1 - sh[9]) if len(sh) > 9 else 10 * s * (s - .5) * (s - 1); return V + s * sh[:3] + s ** 2 * sh[3:6] + b * sh[6:9]
+    """points of the fitted alpha track: straight part, bend, kink (the same formula as in core.model).  sh: R d (3), bend (3), kink (3), position of the kink, half width of its arc (without it: a sharp kink); with 9 numbers: the oldest version with a smooth second shape"""
+    s = np.linspace(0, 1, m); s = np.sort(np.append(s, sh[9])) if len(sh) > 9 else s; w = sh[10] if len(sh) > 10 else 0.; b = np.array([core.hinge(x, sh[9], w) for x in s])[:, None] / core.hinge(1., sh[9], w) if len(sh) > 9 else 0; s = s[:, None]; b = b if len(sh) > 9 else 10 * s * (s - .5) * (s - 1); return V + s * sh[:3] + s ** 2 * sh[3:6] + b * sh[6:9]
 
 
 def shape(x, h):
     """numbers for curve() from one row of results/fit_*.npz"""
-    sh = x[100 + 9 * h:109 + 9 * h]; return np.append(sh, x[127 + h]) if len(x) > 127 else sh
+    sh = x[100 + 9 * h:109 + 9 * h]; return np.append(sh, [x[127 + h], x[130]] if len(x) > 130 else x[127 + h]) if len(x) > 127 else sh
 
 
 def truth(name):

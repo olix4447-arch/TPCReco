@@ -1,13 +1,17 @@
 'use strict';
-// PreFit3D as one more algorithm of the WebGUI.  The results were computed by scripts/fit.py and are in prefit3d_data.js (window.PREFIT3D, made by scripts/webdata.py);
+// PreFit3D as one more algorithm of the WebGUI.  The results were computed by scripts/fit.py and are in prefit3d_data.js (window.PREFIT3D, made by scripts/webdata.py): 14 free parameters, the main version.  ?par=18 at the end of the address: prefit3d_data_18.js;
 // this file only draws them on the pictures sent by the server.  The server and app.js are not changed.
 (() => {
-  const NAME = 'PreFit3D', DATA = window.PREFIT3D, S3 = Math.sqrt(3) / 2;
+  const NAME = 'PreFit3D', S3 = Math.sqrt(3) / 2;
   const AXES = [[0, 1], [S3, -0.5], [-S3, -0.5]]; // (x, y) -> U, V, W [mm]
   const COLORS = ['#ff0000', '#00cc00', '#ff8c00'];
-  let on = true;
+  let on = true, DATA = null;
+  const loader = document.createElement('script');
+  loader.src = `static/prefit3d_data${new URLSearchParams(location.search).get('par') === '18' ? '_18' : ''}.js`;
+  loader.onload = () => { DATA = window.PREFIT3D; if (state.view) render(state.view); };
+  document.head.append(loader);
 
-  const eventOf = (status) => (status && String(status.file || '').includes(DATA.set) ? DATA.events[Number(status.eventId)] : null);
+  const eventOf = (status) => (DATA && status && String(status.file || '').includes(DATA.set) ? DATA.events[Number(status.eventId)] : null);
   const visible = (status) => on && !status.flags.recoMode; // manual reconstruction: the picture of the server
   const arms = (e) => [e.c, ...[e.e2, e.e3].filter(Boolean).map((p) => [e.c[0], p])];
   const names = (e) => (e.h === 16 ? ['α', '¹²C'] : ['α 1', 'α 2', 'α 3']);
@@ -49,7 +53,7 @@
 
   function report(e) {
     const B = '\x1b[34m', R = '\x1b[31m', O = '\x1b[0m', f = (v, n = 1) => v.toFixed(n), p = (v) => `(${v.map((a) => f(a)).join(', ')})`, end = e.c[e.c.length - 1];
-    const out = [`${B}PreFit3D: ${O}${e.h === 16 ? '¹⁶O → α + ¹²C' : '¹²C → α + ⁸Be → 3α'}   ${B}run ${O}${e.run}  ${B}event ${O}${e.re}`,
+    const out = [`${B}PreFit3D: ${O}${e.h === 16 ? '¹⁶O → α + ¹²C' : '¹²C → α + ⁸Be → 3α'}   ${B}run ${O}${e.run}  ${B}event ${O}${e.re}   ${B}free parameters ${O}${DATA.par || 18}`,
       `${B}Reaction energy (centre of mass) [MeV]: ${O}${f(e.E, 2)}   ${B}energy of the α [MeV]: ${O}${f(e.Ea, 2)}`,
       `${B}Lengths of the arms [mm]: ${O}${[e.L, e.L2, e.L3].map((v, i) => (v ? `${names(e)[i]} ${f(v)}` : '')).filter(Boolean).join(',  ')}`,
       `${B}α to the beam: ${O}theta ${f(e.th, 0)}°, phi ${f(e.ph, 0)}° (0 = +y, 90 = +z, up the drift axis)`,
@@ -60,7 +64,7 @@
       `${B}¹⁶O against ¹²C: ${O}${f(e.rs)} (above 0: ¹⁶O, below 0: ¹²C)`, `${B}Single α test: ${O}${f(e.al)}${e.al < 0 ? `${R}  looks like a single α${O}` : ' (below 0: like a single α)'}`);
     out.push(`${B}Drift distance from the width of the track: ${O}${f(e.dr, 0)} cm${e.dr > 14 ? `${R}  long: probably not from the beam${O}` : ' (beam: 10 cm)'}`);
     if (e.note) out.push(`${B}Checked by eye: ${O}${e.bad ? R : ''}${e.note}${O}`);
-    out.push('', 'u + v + w = 0 for every point of the track.', '"& Save" stores the track of the server algorithm (tpcReco, shu or prefilter), not PreFit3D: its results are in wyniki/PreFit3D_strict.csv.');
+    out.push('', 'u + v + w = 0 for every point of the track.', '"& Save" stores the track of the server algorithm (tpcReco, shu or prefilter), not PreFit3D: its results are in wyniki/PreFit3D_strict' + (DATA.par === 14 ? '' : '_18par') + '.csv.');
     return out.join('\n');
   }
 
@@ -87,7 +91,7 @@
     const status = state.view?.status;
     if (!status || !visible(status)) return oldText(text);
     const e = eventOf(status);
-    oldText(e ? report(e) : 'PreFit3D: no result for this event (computed for the strict set only). The track shown is from the server.');
+    oldText(e ? report(e) : !DATA ? 'PreFit3D: loading the results' : 'PreFit3D: no result for this event (computed for the strict set only). The track shown is from the server.');
   };
   selectAlgorithm = function (name) {
     const status = state.view?.status;
