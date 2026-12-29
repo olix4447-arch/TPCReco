@@ -31,7 +31,7 @@ All 14 belong to one event and one reaction. The single-alpha test uses 12 of th
 
 Parameter 9 is not needed for the vertex and the ends of tracks from the beam: with the width fixed at 1 they stay practically the same. It is kept because it recognises tracks that started far from the readout (column `long_drift`, more than 14 cm). With the fixed width their pixels are described badly.
 
-It can be switched off: `bash uruchom.sh --no-drift` (`fit.py`: `width=0`). The fit then has 13 parameters, `drift_cm` is empty (nan) and `long_drift` is -1.
+It can be switched off with `--no-drift`, see "Parts that can be switched off".
 
 Where it comes from: the drifting electrons make a random walk, so sigma^2 grows linearly with the drift distance L and the width as its square root. The MC tuned to the data gives sigma = 0.29 mm x sqrt(L [cm]) across the drift, 0.22 mm x sqrt(L [cm]) along it, and a constant part of 0.47 mm across. 9.8 cm is the distance from the beam to the GEM: the beam runs in the middle of the 19.6 cm long drift cage. Simplification: across the drift the fit scales the whole width, also the constant part. `drift_cm` is therefore an estimate, too small for far tracks: about 17.5 cm instead of 19.6 cm at the cathode.
 
@@ -52,7 +52,29 @@ How to choose the version:
 | WebGUI | `bash webgui.sh` | `bash webgui.sh --18`, or `?par=18` at the end of the address |
 | `scripts/fit.py` | `par=14` | `par=18` |
 
-`--no-drift` works with both versions of the reconstruction. The WebGUI always shows the results with the fitted width.
+### Parts that can be switched off
+
+**In the normal analysis nothing is switched off.** The flags are only for tests, for example to show what a part of the model does. Without flags the result is exactly the main version.
+
+| Part of the model | Parameters | Flag of `uruchom.sh` | `fit.py` | Without it the model assumes | REAL DATA: other reaction (of 1 487) | MC v4: error of the alpha end, 16O / 12C (mm) |
+|---|---|---|---|---|---|---|
+| everything on (main version) | 14 | no flag | | | | 0.71 / 0.67 |
+| width of the track (drift distance) | 1 | `--no-drift` | `width=0` | width as for the beam (drift 9.8 cm) | 6 | 0.72 / 0.67 |
+| bend of the alpha track | 2 | `--no-bend` | `bend=0` | no smooth arc, the kink stays | 8 | 0.79 / 0.76 |
+| kink of the alpha track and its place | 3 | `--no-kink` | `kink=0` | no kink, the smooth arc stays | 7 | 1.09 / 1.05 |
+| angle between alpha and 12C (16O only) | 2 | `--no-angle` | `angle=0` | 12C exactly opposite to the alpha (centre of mass) | 5 | 0.72 / 0.67 |
+| bend and kink together | 5 | `--no-bend --no-kink` | `bend=0 kink=0` | the alpha track is straight | 26 | 1.49 / 1.49 |
+| all four parts | 8 (12C: 6) | all four flags | `width=0 bend=0 kink=0 angle=0` | only the vertex, the directions and the energy | 67 | 1.59 / 1.47 |
+| range scale and gains of U, V, W | 4 | already off, `--18` switches them on | `par=18` | the calibration | 3 (14 against 18) | 0.70 / 0.66 with `--18` |
+
+The error is the median distance to the true end, for MC v4 events completely inside the detector: 268 16O and 264 12C.
+
+**Cannot be switched off:** vertex (3), direction of the alpha (2), energy (1), and for 12C the direction of the 8Be decay (2). Without them there is no event to fit.
+
+- The flags can be combined, also with `--18`. The results go to separate files, for example `wyniki/PreFit3D_strict_nobend_nokink.csv` and `.root`.
+- With `--no-drift` the column `drift_cm` is empty (nan) and `long_drift` is -1.
+- `alpha_score` and `alpha_like` have a meaning only in the complete model: without some parts the number of marked events in the 16O class changes from 203 to between 84 and 321.
+- The WebGUI always shows the complete model.
 
 ## Other settings (constant for all events)
 
