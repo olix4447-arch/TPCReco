@@ -8,7 +8,7 @@
 2. **Start.** Two axes: the ends of the pre-filter and the main axis of the charge. The fit uses only the region up to 13 mm from the pre-filter segment.
 3. **Model.** 3D tracks from the kinematics of the reaction, dQ/dx from Geant4 energy-loss curves, diffusion, strips, strip saturation, AGET pulse.
 4. **Fit.** Levenberg-Marquardt with a Huber cost, 14 free parameters for each reaction. The kink of the alpha track is tried at three places in the last stage. It stays only if it lowers the cost by more than `gate`.
-5. **Choice.** Every event is fitted as 16O -> alpha + 12C, as 12C -> alpha + 8Be -> 3 alpha and as a single alpha. The reaction is the better of the first two. The single alpha gives only the indicator `alpha_score`.
+5. **Choice.** Every event is fitted as 16O -> alpha + 12C, as 12C -> alpha + 8Be -> 3 alpha and as a single alpha. The reaction is the better of the first two. The single alpha gives only the indicator `alpha_score` and the flag `alpha_like` (1 = looks like a single alpha). No event is removed: suspicious events stay in the table with their flags (`alpha_like`, `long_drift`, `vertex_in_beam`).
 
 ## Free parameters
 
@@ -74,8 +74,8 @@ The settings are for the 8.26 MeV data (CO2, 110 mbar). Higher energies need an 
 - `scripts/core.py`: model and fit (numba). `scripts/common.py`: cleaning, starting points, stages of the fit. `scripts/fit.py`: all events of a sample
 - `uruchom.sh`: fit of the selected events and the table of results (`scripts/table.py`)
 - `scripts/compare.py`, `evalfit.py`, `flip.py`, `flipcheck.py`, `offbeam.py`, `realcheck.py`, `realclass.py`: tests on MC and on data
-- `scripts/methods1d.py`, `ml.py`, `old.py`, `old_*.sh`: the other methods used in the comparison
 - `scripts/sheets.py`: sheets for the check by eye
+- `other_methods/`: not part of PreFit3D, only for the comparison. `old.py` collects the results of the pre-filter, shu and tpcReco (`old_prefilter.sh` and `old_algorithms.sh` run them on the MC), `methods1d.py` = simpler methods on the charge profile, `ml.py` = neural network
 - `webgui.sh`, `web/`, `scripts/webdata.py`, `scripts/badfits.py`: WebGUI with PreFit3D and the list "Bad fits"
 - `src/bragg.cpp`: energy-loss curves from Geant4 files. `src/geom.cpp`: geometry of the strips
 
@@ -84,7 +84,7 @@ The settings are for the 8.26 MeV data (CO2, 110 mbar). Higher energies need an 
 Data, event lists, results and the reports are not here. To run the programs you need, next to `scripts/`:
 
 - `maps/SAMPLE/`: events as pixel maps
-- `results/old_SAMPLE.npz`: ends of the pre-filter (`scripts/old.py`)
+- `results/old_SAMPLE.npz`: ends of the pre-filter, the starting point of the fit (`other_methods/old.py`)
 - `results/bragg_geant.txt`: energy-loss curves (`src/bragg.cpp`)
 - `web/`: also `app.js`, `style.css` and `plotly.min.js` from `WebServerClient/web`, and `prefit3d_data.js` made by `scripts/webdata.py` (`prefit3d_data_18.js` with `par=18`)
 

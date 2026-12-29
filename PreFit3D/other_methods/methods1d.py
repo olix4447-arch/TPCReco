@@ -5,6 +5,10 @@ E  axis of the pre-filter, templates of dQ/dx (alpha + 12C, alpha + 2 alpha) fit
 F  the same with the axis from the moments of the charge (no end points)
 K  axis of the pre-filter, no model: ends = 12 % edges, direction = side with less charge per mm (first moment, dxdQ), vertex = steepest rise of dQ/dx
 Output: results/m1d_SAMPLE.npz with V_x A_x C_x (n, 3) for x = D E F K, H_x reaction, prof (n, 3, 80) profiles for the machine learning"""
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))  # common.py and core.py
 import sys; from common import *; from multiprocessing import Pool
 BW = .5; NB = 200; S0 = -NB * BW / 2; sgrid = S0 + (np.arange(NB) + .5) * BW
 F0 = Fitter(core.Tables(H + "results/bragg_geant.txt"), cal())

@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """old.py SAMPLE... - results of the pre-filter, shu and tpcReco and the truth of a sample in one format: results/old_SAMPLE.npz
 P (n,2,3) ends of the pre-filter; SV SA SC vertex, alpha end, second end of shu; RV RA RC the same of tpcReco, Rtype; L Q length [mm] and charge [1e5 ADC] of the pre-filter; tV tE (n,3,3) true vertex and ends (alpha first), MC only"""
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))  # common.py and core.py
 import csv, glob, sys, uproot; from common import *; M = H + "../shuanalys/MC_nowe/"
 def shu(p):
     f = uproot.open(p); t = f["tree" if "tree;1" in f else "shuTree"]; e = t["eventID"].array(library="np"); a = [np.stack([np.asarray(t[b].array()[c]) for c in ("fX", "fY", "fZ")], 1) for b in ("vVertex", "vAlpha", "vCarbon")]; return e, np.stack(a, 1)

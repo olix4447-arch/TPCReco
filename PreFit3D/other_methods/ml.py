@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
 """ml.py - method I: neural network on the charge profiles dQ/dx of U, V, W along the axis (methods1d.py), trained on MC v5, used on v4 and the real data. Output results/ml_SAMPLE.npz: O (n, 3, 3) vertex, alpha end, second end"""
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))  # common.py and core.py
 import sys; from common import *; from sklearn.neural_network import MLPRegressor; from sklearn.preprocessing import StandardScaler
 def feat(name):
     Z = np.load(H + "results/m1d_%s.npz" % name); p = Z["prof"][:, :, 40:160].reshape(-1, 3, 60, 2).sum(3); q = p.sum((1, 2)); w = p.sum(2, keepdims=True); p = p / np.maximum(q, 1)[:, None, None] * 30; a = Z["axis"]; return p, np.stack([np.log(np.maximum(q, 1)) - 13, np.abs(a[:, 5])], 1), a
