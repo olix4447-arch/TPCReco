@@ -64,13 +64,15 @@ class Tables:
     DR = 0.05
     N = 1200
     R0 = -3.0
+    # largest energy of a particle in the table [MeV]
+    EMAX = 2.4
 
     def __init__(self, f, yields=True, ay0=0.12689, ay1=0.4, cyC=0.86684, cyB=0.133):
         rows = [l.split() for l in open(f)]
         R = np.array([[float(v) for v in r[1:]] for r in rows if r[0] == "R"])
         D = np.array([[float(v) for v in r] for r in rows if r[0] != "R"])
-        self.E = np.linspace(0, 2.4, 481)
-        self.range = np.zeros((2, 481))
+        self.E = np.linspace(0, self.EMAX, int(round(self.EMAX / 0.005)) + 1)
+        self.range = np.zeros((2, len(self.E)))
         self.vis = np.zeros((2, self.N))
         r = self.R0 + np.arange(self.N) * self.DR
         for k, z in enumerate((2, 6)):
@@ -341,6 +343,7 @@ def fit(
     nit,
     step,
     free,
+    ltmax,
 ):
     """Levenberg-Marquardt with numerical derivatives; the directions u (alpha) and w (8Be decay) are the origin of the parameters a b c d and move with every step"""
     S = X.shape
@@ -433,7 +436,7 @@ def fit(
             ):
                 dp[k] = min(lim, max(-lim, dp[k]))
             q = p + dp
-            q[5] = min(math.log(3.2), max(math.log(0.12), q[5]))
+            q[5] = min(ltmax, max(math.log(0.12), q[5]))
             q[10] = min(math.log(2.45), max(math.log(0.55), q[10]))
             q[19] = min(0.32, max(-0.45, q[19]))
             model(h, q, u, w, beam, RNG, VIS, eStep, DR, R0, kern, cal, lo, n, M2, sat)

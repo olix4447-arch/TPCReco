@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """fit.py SAMPLE PROCESSES [TAG] [KEY=VALUE ...] - complete fit of all events of a sample, the reaction is chosen by the fit.  Output: results/fit_SAMPLE[_TAG].npz
-KEY: par=14|18 (free parameters; 14 = main version, 18 = also the range scale and the gains of U, V, W)  parts of the model that can be switched off, all on in the main version: width=1|0 (0: the width of the track, that is the drift distance, is not fitted: always 9.8 cm as for the beam)  bend=1|0 (0: no smooth bend of the alpha track)  kink=1|0 (0: no kink)  angle=1|0 (0: 12C exactly opposite to the alpha in the centre of mass, 16O only)  yields=1|0  sat=1|0  rscale=1.04 (range of the particles in the gas times this number, a test)  scale gU gV gW sig ... (constants of CAL0)  max=N  first=N  prior_lam prior_g prior_s prior_bend prior_c prior_kink frac huber  seed=pf|own (with or without the pre-filter)  more=1: more starting points"""
+KEY: par=14|18 (free parameters; 14 = main version, 18 = also the range scale and the gains of U, V, W)  parts of the model that can be switched off, all on in the main version: width=1|0 (0: the width of the track, that is the drift distance, is not fitted: always 9.8 cm as for the beam)  bend=1|0 (0: no smooth bend of the alpha track)  kink=1|0 (0: no kink)  angle=1|0 (0: 12C exactly opposite to the alpha in the centre of mass, 16O only)  tmax=3.2 (largest reaction energy of the fit [MeV]; above 3.2 the table of the ranges is results/bragg_wide.txt)  yields=1|0  sat=1|0  rscale=1.04 (range of the particles in the gas times this number, a test)  scale gU gV gW sig ... (constants of CAL0)  max=N  first=N  prior_lam prior_g prior_s prior_bend prior_c prior_kink frac huber  seed=pf|own (with or without the pre-filter)  more=1: more starting points"""
 
 import sys, time
 from common import *
@@ -13,9 +13,10 @@ tag = "_" + A[2] if len(A) > 2 else ""
 S = sample(name)
 first = int(K.pop("first", 0))
 S = S[first : first + int(K.pop("max", 10**9))]
-tab = core.Tables(H + "results/bragg_geant.txt", yields=bool(int(K.pop("yields", 1))))
+tmax = float(K.pop("tmax", TMAX))
+tab = tables(tmax, yields=bool(int(K.pop("yields", 1))))
 tab.range = tab.range * float(K.pop("rscale", 1))
-kw = dict(sat=bool(int(K.pop("sat", 1))))
+kw = dict(sat=bool(int(K.pop("sat", 1))), tmax=tmax)
 seed = K.pop("seed", "pf")
 MORE = bool(int(K.pop("more", 0)))
 kw["par"] = int(K.pop("par", MAIN))

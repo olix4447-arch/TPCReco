@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """table.py SAMPLE TAG OUT - table of the results for the user (OUT.csv and OUT.root).  mm, MeV, degrees
-reaction: 16O or 12C (smaller cost).  alpha_score = (cost(single alpha) - cost(chosen reaction)) / 100: below 0 the event looks like a single alpha; alpha_like = 1 marks these events, no event is removed.  theta: angle of the alpha to the photon beam (beam along -x), phi around the beam (0 = +y, 90 = +z).  drift_cm: drift distance from the width of the track (diffusion), 9.8 = the beam; long_drift = 1 above 14 cm: not from the beam.  Fit with width=0: drift_cm = nan, long_drift = -1 (not known)"""
+reaction: 16O or 12C (smaller cost).  alpha_score = (cost(single alpha) - cost(chosen reaction)) / 100: below 0 the single alpha fits better; alpha_like = 1 marks the events below ALPHA_LIMIT, no event is removed.  theta: angle of the alpha to the photon beam (beam along -x), phi around the beam (0 = +y, 90 = +z).  width_rel: width of the track, 1 = a track from the beam.  drift_cm: drift distance from the width of the track (diffusion), 9.8 = the beam; long_drift = 1 above 14 cm: not from the beam.  Fit with width=0: drift_cm = nan, long_drift = -1 (not known)"""
 
 import sys, csv, uproot
 from common import *
 
+# alpha_like = 1 when alpha_score < ALPHA_LIMIT (compared before rounding).  0.5 since 2026-12-30 (before: 0): MC, 88 % instead of 77 % of the single alphas marked
+ALPHA_LIMIT = 0.5
 name, tag, out = sys.argv[1:4]
 N = np.linalg.norm
 r = np.load(H + "results/fit_%s_%s.npz" % (name, tag))["r"]
@@ -37,8 +39,9 @@ C["theta_deg"] = np.degrees(np.arccos(np.clip(-u[:, 0], -1, 1))).round(1)
 C["phi_deg"] = np.degrees(np.arctan2(u[:, 2], u[:, 1])).round(1)
 C["cost_per_pixel"] = (r[i, h * 30] / r[:, 90]).round(2)
 C["reaction_score"] = ((r[:, 30] - r[:, 0]) / 100).round(1)
-C["alpha_score"] = ((r[:, 60] - r[i, h * 30]) / 100).round(1)
-C["alpha_like"] = (C["alpha_score"] < 0).astype(int)
+C["alpha_score"] = ((r[:, 60] - r[i, h * 30]) / 100).round(3)
+C["alpha_like"] = ((r[:, 60] - r[i, h * 30]) / 100 < ALPHA_LIMIT).astype(int)
+C["width_rel"] = np.exp(r[i, h * 30 + 18]).round(3)
 C["drift_cm"] = (9.8 * np.exp(2 * r[i, h * 30 + 18])).round(1)
 C["long_drift"] = (C["drift_cm"] > 14).astype(int)
 fixed = (np.nan_to_num(r[i, h * 30 + 18]) == 0).all()
@@ -67,7 +70,7 @@ print(
     "| 16O class: vertex outside the beam",
     ((h == 0) & (C["vertex_in_beam"] == 0)).sum(),
     "alpha-like",
-    ((h == 0) & (C["alpha_score"] < 0)).sum(),
+    ((h == 0) & (C["alpha_like"] == 1)).sum(),
     "long drift",
     ((h == 0) & (C["long_drift"] == 1)).sum(),
 )

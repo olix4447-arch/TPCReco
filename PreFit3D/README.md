@@ -8,7 +8,7 @@
 2. **Start.** Two axes: the ends of the pre-filter and the main axis of the charge. The fit uses only the region up to 13 mm from the pre-filter segment.
 3. **Model.** 3D tracks from the kinematics of the reaction, dQ/dx from Geant4 energy-loss curves, diffusion, strips, strip saturation, AGET pulse.
 4. **Fit.** Levenberg-Marquardt with a Huber cost, 14 free parameters for each reaction. The kink of the alpha track is tried at three places in the last stage. It stays only if it lowers the cost by more than `gate`.
-5. **Choice.** Every event is fitted as 16O -> alpha + 12C, as 12C -> alpha + 8Be -> 3 alpha and as a single alpha. The reaction is the better of the first two. The single alpha gives only the indicator `alpha_score` and the flag `alpha_like` (1 = looks like a single alpha). No event is removed: suspicious events stay in the table with their flags (`alpha_like`, `long_drift`, `vertex_in_beam`).
+5. **Choice.** Every event is fitted as 16O -> alpha + 12C, as 12C -> alpha + 8Be -> 3 alpha and as a single alpha. The reaction is the better of the first two. The single alpha gives only the indicator `alpha_score` = (cost of the single alpha - cost of the chosen reaction) / 100 and the flag `alpha_like` (1 = `alpha_score` below 0.5, looks like a single alpha). Both are columns of the table, so histograms of `alpha_score` against any other column can be made. No event is removed: suspicious events stay in the table with their flags (`alpha_like`, `long_drift`, `vertex_in_beam`).
 
 ## Free parameters
 
@@ -73,7 +73,7 @@ The error is the median distance to the true end, for MC v4 events completely in
 
 - The flags can be combined, also with `--18`. The results go to separate files, for example `wyniki/PreFit3D_strict_nobend_nokink.csv` and `.root`.
 - With `--no-drift` the column `drift_cm` is empty (nan) and `long_drift` is -1.
-- `alpha_score` and `alpha_like` have a meaning only in the complete model: without some parts the number of marked events in the 16O class changes from 203 to between 84 and 321.
+- `alpha_score` and `alpha_like` have a meaning only in the complete model: without some parts the number of marked events in the 16O class changes a lot.
 - The WebGUI always shows the complete model.
 
 ## Other settings (constant for all events)
@@ -89,12 +89,33 @@ The error is the median distance to the true end, for MC v4 events completely in
 | penalties of the parameters above | see "Freedom" | `prior` in `Fitter` |
 | detector constants | `CAL0` | `common.py` |
 
-The settings are for the 8.26 MeV data (CO2, 110 mbar). Higher energies need an energy-loss table that covers the longer alpha tracks: above the end of the table the range is only extrapolated.
+The settings are for the 8.26 MeV data (CO2, 110 mbar). Higher energies need `--tmax=4.5` (largest reaction energy of the fit in MeV, 3.2 without the flag). Above 3.2 the program reads `results/bragg_wide.txt`, an energy-loss table that covers the longer alpha tracks.
+
+## Output for TPCReco: `-track3D`
+
+```
+bash uruchom.sh -track3D
+```
+
+(`-Track3D` works too.) The normal results stay the same. One more file is written, `wyniki/PreFit3D_strict_Track3D.root`, with the tree `TPCRecoData` (branches `RecoEvent` = `Track3D` and `EventInfo`), the same as from `tpcReco --output.recoTree`. The programs of the TPCReco analysis read it, for example:
+
+```
+recoEventsAnalysis --input.geometryFile GEOMETRY.dat --input.dataFile wyniki/PreFit3D_strict_Track3D.root \
+    --beamParameters.energy 8.26 --conditions.pressure 110.9 --conditions.temperature 297.11
+```
+
+A finished table is converted without a new fit: `bash scripts/track3d.sh TABLE.root OUT.root`.
+
+- Needed: ROOT and a compiled TPCReco. The source is this repository, the compiled libraries are looked for in `build/` and `install/`. Other places: variables `TPCRECO_SOURCE`, `TPCRECO_BUILD` (folder with `lib/`), `TPCRECO_GEOMETRY` (geometry file, default 110 mbar).
+- 16O = two segments (alpha, 12C), 12C = three alphas. Every segment is a straight line from the vertex to the end of the track.
+- `Track3D` has no place for the energy, the flags, the bend and the kink: they are only in the normal table, join the events by `run` and `run_event`. Suspicious events (`alpha_like`, `long_drift`) are in the file too. Hits, charge profile and time stamp are empty.
+- `recoEventsAnalysis` applies its own cuts (beam, border, lengths) and calculates the energy from the length and its own range table, so its energy differs from PreFit3D. `phi` has the opposite sign to `phi_deg`.
 
 ## Files
 
 - `scripts/core.py`: model and fit (numba). `scripts/common.py`: cleaning, starting points, stages of the fit. `scripts/fit.py`: all events of a sample
 - `uruchom.sh`: fit of the selected events and the table of results (`scripts/table.py`)
+- `scripts/track3d.sh`, `track3d.C`: table of results -> file with `Track3D` for TPCReco
 - `scripts/compare.py`, `evalfit.py`, `flip.py`, `flipcheck.py`, `offbeam.py`, `realcheck.py`, `realclass.py`: tests on MC and on data
 - `scripts/sheets.py`: sheets for the check by eye
 - `other_methods/`: not part of PreFit3D, only for the comparison. `old.py` collects the results of the pre-filter, shu and tpcReco (`old_prefilter.sh` and `old_algorithms.sh` run them on the MC), `methods1d.py` = simpler methods on the charge profile, `ml.py` = neural network
@@ -107,7 +128,7 @@ Data, event lists, results and the reports are not here. To run the programs you
 
 - `maps/SAMPLE/`: events as pixel maps
 - `results/old_SAMPLE.npz`: ends of the pre-filter, the starting point of the fit (`other_methods/old.py`)
-- `results/bragg_geant.txt`: energy-loss curves (`src/bragg.cpp`)
+- `results/bragg_geant.txt`: energy-loss curves (`src/bragg.cpp`); `results/bragg_wide.txt` the same up to higher energies, only for `--tmax`
 - `web/`: also `app.js`, `style.css` and `plotly.min.js` from `WebServerClient/web`, and `prefit3d_data.js` made by `scripts/webdata.py` (`prefit3d_data_18.js` with `par=18`)
 
 Python: numpy, numba, scipy, matplotlib, uproot; scikit-learn only for `ml.py`.

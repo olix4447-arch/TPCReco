@@ -35,12 +35,24 @@ TAG = TAGS[MAIN]
 # parts of the model that can be switched off (never done in the main version): indices of their
 # parameters.  A part that is off stays at its starting value: the width of the track as for the
 # beam (drift 9.8 cm), no bend, no kink, the 12C exactly opposite to the alpha (16O only)
+# largest reaction energy T of the fit [MeV] (flag tmax=).  Above TMAX the table of the ranges must reach
+# higher too: function tables
+TMAX = 3.2
 PARTS = {"width": (10,), "bend": (13, 14), "kink": (17, 18, 19), "angle": (15, 16)}
 
 
 def cal(**k):
     c = dict(CAL0, **k)
     return np.array(list(c.values()))
+
+
+def tables(tmax=TMAX, **k):
+    """range tables: up to tmax = 3.2 MeV the table of 8.26 MeV, above it bragg_wide.txt (Geant4, alpha up to about 2.8 MeV, for 9.84 MeV and 17O / 18O)"""
+    if tmax <= TMAX:
+        return core.Tables(H + "results/bragg_geant.txt", **k)
+    core.Tables.EMAX = round(0.8 * tmax + 0.1, 2)
+    core.Tables.N = 1200 + int(1000 * (tmax - TMAX))
+    return core.Tables(H + "results/bragg_wide.txt", **k)
 
 
 def sample(name):
@@ -175,6 +187,7 @@ class Fitter:
         gate=100.0,
         par=MAIN,
         off=(),
+        tmax=TMAX,
     ):
         if par not in TAGS:
             raise ValueError("par: 14 or 18")
@@ -182,6 +195,7 @@ class Fitter:
         s.off_parts = tuple(off)
         s.fixed = [k for a in s.off_parts for k in PARTS[a]]
         s.par = par
+        s.tmax = tmax
         s.T = tables
         s.cal = calib
         s.sat = sat
@@ -230,7 +244,7 @@ class Fitter:
         s.off = {}
         for h in (0, 1, 2):
             r = []
-            for T in np.linspace(0.2, 2.6, 49):
+            for T in np.linspace(0.2, 2.6, 49) if tmax <= TMAX else np.arange(0.2, tmax, 0.05):
                 p = np.zeros(NPAR)
                 p[5] = math.log(T)
                 n, P = core.particles(
@@ -298,6 +312,7 @@ class Fitter:
             nit,
             s.step,
             f,
+            math.log(s.tmax),
         )
 
     def seeds(s, h, c, ax, rms, W, more=False):
